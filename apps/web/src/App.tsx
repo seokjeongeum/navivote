@@ -149,11 +149,14 @@ export function App() {
         <SearchScreen
           settings={settings}
           health={health}
+          checkingHealth={checkingHealth}
           favorites={favorites}
           recents={recents}
           loadingRoute={loadingRoute}
           routeError={routeError}
           onUpdateSettings={updateSettings}
+          onRefreshHealth={() => void refreshHealth(settings.apiBaseUrl)}
+          onOpenSettings={() => setTab('settings')}
           onSelectDestination={(dest) => void handleSelectDestination(dest)}
         />
       )}

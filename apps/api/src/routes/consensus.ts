@@ -9,6 +9,7 @@ import {
   type RoutePreference,
   type TieBreakerPolicy,
 } from '@navivote/consensus';
+import { metric } from '@vercel/functions';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config';
 import { resolveMockScenario } from '../mock/scenarios';
@@ -54,6 +55,7 @@ export function registerConsensusRoute(
   quotaManager: QuotaAndCacheManager,
 ): void {
   app.post<{ Body: ConsensusRequestBody }>('/api/routes/consensus', async (request, reply) => {
+    const startedAt = performance.now();
     const body = request.body ?? {};
     if (!isValidLatLng(body.origin) || !isValidLatLng(body.destination)) {
       return reply.code(400).send({
@@ -162,6 +164,9 @@ export function registerConsensusRoute(
       priorityOrder: body.priorityOrder,
       laneObservations: body.laneObservations,
     });
+
+    metric('navivote.consensus.requests', 1, { mode, status: vote.status });
+    metric('navivote.consensus.duration_ms', Math.round(performance.now() - startedAt), { mode });
 
     return {
       mode,

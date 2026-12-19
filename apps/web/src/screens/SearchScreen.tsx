@@ -6,11 +6,23 @@ import {
   type ProviderError,
   type RoutePreference,
 } from '@navivote/consensus';
-import { Briefcase, Clock, Home, MapPin, Navigation, Search, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import {
+  Briefcase,
+  Clock,
+  Home,
+  LocateFixed,
+  MapPin,
+  Navigation,
+  RefreshCw,
+  Search,
+  Settings,
+  Sparkles,
+} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { MapCanvas } from '../components/MapCanvas';
-import { searchPlaces } from '../services/apiClient';
+import { reverseGeocode, searchPlaces } from '../services/apiClient';
 import { formatDistanceKo, PREFERENCE_LABEL_KO } from '../services/format';
+import { getCurrentPlatformPosition, isNativeRuntime } from '../services/platform';
 import type {
   AppSettings,
   FavoritePlace,
@@ -22,11 +34,14 @@ import type {
 interface SearchScreenProps {
   settings: AppSettings;
   health: HealthResponse | null;
+  checkingHealth: boolean;
   favorites: FavoritePlace[];
   recents: RecentPlace[];
   loadingRoute: boolean;
   routeError: string | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onRefreshHealth: () => void;
+  onOpenSettings: () => void;
   onSelectDestination: (dest: {
     name: string;
     address: string;
@@ -42,11 +57,14 @@ const DEFAULT_ORIGIN: LatLng = { lat: 37.49795, lng: 127.02763 }; // 강남역 �
 export function SearchScreen({
   settings,
   health,
+  checkingHealth,
   favorites,
   recents,
   loadingRoute,
   routeError,
   onUpdateSettings,
+  onRefreshHealth,
+  onOpenSettings,
   onSelectDestination,
 }: SearchScreenProps) {
   const [query, setQuery] = useState('');
@@ -55,6 +73,40 @@ export function SearchScreen({
   const [searchErrors, setSearchErrors] = useState<ProviderError[]>([]);
   const [searchAttempted, setSearchAttempted] = useState(false);
   const [pinned, setPinned] = useState<LatLng | null>(null);
+  const [origin, setOrigin] = useState<LatLng>(DEFAULT_ORIGIN);
+  const [originName, setOriginName] = useState<string>('강남역');
+  const [originFromGps, setOriginFromGps] = useState(false);
+  const [locatingOrigin, setLocatingOrigin] = useState(false);
+
+  const locateCurrentOrigin = useCallback(async () => {
+    setLocatingOrigin(true);
+    try {
+      const fix = await getCurrentPlatformPosition(7000);
+      if (!fix) return;
+      const pt: LatLng = { lat: fix.latitude, lng: fix.longitude };
+      setOrigin(pt);
+      setOriginFromGps(true);
+      setOriginName('현재 위치');
+      if (health) {
+        const rev = await reverseGeocode({
+          apiBaseUrl: settings.apiBaseUrl,
+          point: pt,
+          mode: settings.mode,
+        }).catch(() => null);
+        if (rev?.label) {
+          setOriginName(rev.label);
+        }
+      }
+    } finally {
+      setLocatingOrigin(false);
+    }
+  }, [health, settings.apiBaseUrl, settings.mode]);
+
+  useEffect(() => {
+    if (isNativeRuntime()) {
+      void locateCurrentOrigin();
+    }
+  }, [locateCurrentOrigin]);
 
   const runSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -68,7 +120,7 @@ export function SearchScreen({
         apiBaseUrl: settings.apiBaseUrl,
         query: trimmed,
         mode: settings.mode,
-        near: DEFAULT_ORIGIN,
+        near: origin,
       });
       setResults(res.places);
       setSearchErrors(res.errors);
@@ -86,6 +138,7 @@ export function SearchScreen({
     }
   };
 
+  const serverConnected = health !== null;
   const liveKeyCount = health
     ? Object.values(health.providers).filter(Boolean).length
     : 0;
@@ -103,7 +156,17 @@ export function SearchScreen({
         </div>
         <button
           type="button"
-          className={`pill ${settings.mode === 'mock' ? 'pill-majority' : liveKeyCount > 0 ? 'pill-unanimous' : 'pill-error'}`}
+          className={`pill ${
+            settings.mode === 'mock'
+              ? 'pill-majority'
+              : !serverConnected
+                ? checkingHealth
+                  ? 'pill-tie'
+                  : 'pill-error'
+                : liveKeyCount > 0
+                  ? 'pill-unanimous'
+                  : 'pill-error'
+          }`}
           style={{ cursor: 'pointer' }}
           onClick={() =>
             onUpdateSettings({ mode: settings.mode === 'mock' ? 'live' : 'mock' })
@@ -111,13 +174,34 @@ export function SearchScreen({
         >
           {settings.mode === 'mock'
             ? '데모 모드'
-            : liveKeyCount === 2
-              ? '실시간 (2/3 · 2사)'
-              : `실시간 (${liveKeyCount}/3 키)`}
+            : !serverConnected
+              ? checkingHealth
+                ? '서버 연결 중…'
+                : '서버 미연결'
+              : liveKeyCount === 2
+                ? '실시간 (2/3 · 2사)'
+                : `실시간 (${liveKeyCount}/3 키)`}
         </button>
       </div>
 
-      {settings.mode === 'live' && liveKeyCount === 0 && (
+      {!serverConnected && !checkingHealth && (
+        <div className="alert-box stack" style={{ gap: 8 }}>
+          <div>
+            <strong>백엔드 API 서버에 연결할 수 없습니다.</strong> 설정에서 원격 HTTPS 백엔드 주소를
+            입력하거나 네트워크 상태를 확인해 주세요.
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>
+              <Settings size={13} /> 설정에서 서버 연결
+            </button>
+            <button type="button" className="btn btn-sm" onClick={onRefreshHealth}>
+              <RefreshCw size={13} /> 다시 연결
+            </button>
+          </div>
+        </div>
+      )}
+
+      {serverConnected && settings.mode === 'live' && liveKeyCount === 0 && (
         <div className="alert-box">
           실시간 API 키가 아직 설정되지 않았습니다. 실시간 모드는 목 데이터를 대신 반환하지 않으며,
           <code>MISSING_KEY</code> 오류를 명시적으로 표시합니다. 키 없이 체험하려면 상단 배지를 눌러{' '}
@@ -155,7 +239,7 @@ export function SearchScreen({
           <input
             className="input-field"
             style={{ paddingLeft: 38 }}
-            placeholder="목적지 검색 (예: 판교역, 잠실역, 인천공항)"
+            placeholder="목적지 검색 (판교역, 잠실역 등)"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -164,6 +248,22 @@ export function SearchScreen({
           {searching ? '검색 중' : '검색'}
         </button>
       </form>
+
+      <div className="row-between" style={{ fontSize: 12, padding: '0 2px' }}>
+        <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          출발지: <strong style={{ color: 'var(--text)' }}>{originName}</strong>
+          {originFromGps ? ' (GPS)' : ' (기본)'}
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={locatingOrigin}
+          onClick={() => void locateCurrentOrigin()}
+          style={{ minHeight: 28, padding: '0 10px', fontSize: 11, flexShrink: 0 }}
+        >
+          <LocateFixed size={12} /> {locatingOrigin ? '측위 중…' : '내 위치'}
+        </button>
+      </div>
 
       {searchErrors.length > 0 && (
         <div className="alert-box">
@@ -194,8 +294,8 @@ export function SearchScreen({
                     name: place.name,
                     address: place.roadAddress || place.address,
                     location: place.location,
-                    origin: DEFAULT_ORIGIN,
-                    originName: '강남역',
+                    origin,
+                    originName,
                   })
                 }
                 style={{
@@ -252,8 +352,8 @@ export function SearchScreen({
                   name: fav.name,
                   address: fav.address,
                   location: fav.location,
-                  origin: DEFAULT_ORIGIN,
-                  originName: '강남역',
+                  origin,
+                  originName,
                 })
               }
             >
@@ -285,8 +385,8 @@ export function SearchScreen({
                     name: rec.name,
                     address: rec.address,
                     location: rec.location,
-                    origin: DEFAULT_ORIGIN,
-                    originName: '강남역',
+                    origin,
+                    originName,
                   })
                 }
               >
@@ -340,7 +440,7 @@ export function SearchScreen({
         </p>
         <MapCanvas
           routes={[]}
-          origin={DEFAULT_ORIGIN}
+          origin={origin}
           destination={pinned}
           pinDropEnabled
           onPinDrop={(pt) => setPinned(pt)}
@@ -356,8 +456,8 @@ export function SearchScreen({
                 name: `지도 핀 (${pinned.lat.toFixed(4)}, ${pinned.lng.toFixed(4)})`,
                 address: '사용자 지정 좌표',
                 location: pinned,
-                origin: DEFAULT_ORIGIN,
-                originName: '강남역',
+                origin,
+                originName,
               })
             }
           >

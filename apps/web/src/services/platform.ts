@@ -44,6 +44,66 @@ export interface PlatformWatchHandle {
 }
 
 /**
+ * Fetches a single high-accuracy GPS fix on native iOS/Android (@capacitor/geolocation)
+ * or Web PWA (navigator.geolocation). Returns null if denied or unavailable.
+ */
+export async function getCurrentPlatformPosition(timeoutMs = 8000): Promise<PlatformGpsFix | null> {
+  if (isNativeRuntime()) {
+    try {
+      await Geolocation.requestPermissions({ permissions: ['location'] }).catch(() => {});
+      const pos = await Geolocation.getCurrentPosition({
+        enableHighAccuracy: true,
+        timeout: timeoutMs,
+        maximumAge: 15_000,
+      });
+      return {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        speedMs:
+          typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed)
+            ? pos.coords.speed
+            : null,
+        headingDeg:
+          typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)
+            ? pos.coords.heading
+            : null,
+        timestamp: pos.timestamp || Date.now(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          speedMs:
+            typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed)
+              ? pos.coords.speed
+              : null,
+          headingDeg:
+            typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)
+              ? pos.coords.heading
+              : null,
+          timestamp: pos.timestamp || Date.now(),
+        });
+      },
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 15_000 },
+    );
+  });
+}
+
+/**
  * Unified high-accuracy GPS watcher:
  * - Native iOS / Android: @capacitor/geolocation (requests runtime permission + native watchPosition)
  * - Web PWA: navigator.geolocation.watchPosition
