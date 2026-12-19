@@ -30,7 +30,7 @@ jobs:
           path: apps/web/dist
 
   android-capacitor-build:
-    name: Android Capacitor Debug APK (Java + AccessibilityService)
+    name: Android Capacitor Debug & Release APKs (v1+v2+v3 Signed)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,15 +51,77 @@ jobs:
       - run: npm ci
       - run: npm run cap:prepare:android
 
-      - name: Build Android Debug APK
+      - name: Prepare Release Keystore (GitHub Secret or non-debug CI test keystore)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/navivote-release.jks"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "Using persistent release keystore from GitHub Secrets."
+          else
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass navivote-ci-store \
+              -keypass navivote-ci-store \
+              -alias navivote \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=NaviVote Release, OU=Mobile, O=NaviVote, L=Hwaseong, C=KR"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=navivote-ci-store" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=navivote" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=navivote-ci-store" >> "$GITHUB_ENV"
+            echo "Generated non-debug CI release keystore (debuggable=false, v1+v2+v3)."
+          fi
+
+      - name: Build Android Debug & Release APKs
         working-directory: apps/web/android
-        run: ./gradlew assembleDebug --no-daemon
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew assembleDebug assembleRelease --no-daemon
+
+      - name: Verify APK Signatures (v1+v2+v3), targetSdk 35, and AccessibilityService Manifest
+        working-directory: apps/web/android
+        run: |
+          BUILD_TOOLS_DIR="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+          for APK in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release.apk; do
+            echo "=== Verifying $APK ==="
+            VERIFY_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK")"
+            echo "$VERIFY_OUT"
+            echo "$VERIFY_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"
+            echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+            echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
+
+            BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK")"
+            echo "$BADGING" | head -n 25
+            echo "$BADGING" | grep -q "targetSdkVersion:'35'"
+
+            XMLTREE="$("$BUILD_TOOLS_DIR/aapt2" dump xmltree "$APK" --file AndroidManifest.xml)"
+            echo "$XMLTREE" | grep -B 4 -A 6 "NaviVoteLaneAccessibilityService"
+            echo "$XMLTREE" | grep -B 4 -A 6 "NaviVoteLaneAccessibilityService" | grep -qE "exported.*(true|0xffffffff)"
+          done
+
+      - name: Upload Android Release APK (recommended for sideloading)
+        uses: actions/upload-artifact@v4
+        with:
+          name: navivote-android-release-apk
+          path: apps/web/android/app/build/outputs/apk/release/app-release.apk
 
       - name: Upload Android Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: navivote-android-debug-apk
-          path: apps/web/android/app/build/outputs/apk/debug/*.apk
+          path: apps/web/android/app/build/outputs/apk/debug/app-debug.apk
 
   ios-capacitor-build:
     name: iOS Capacitor Simulator Build (Swift SPM + ActivityKit + Extensions)

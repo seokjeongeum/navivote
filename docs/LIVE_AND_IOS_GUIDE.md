@@ -116,5 +116,19 @@ npm run cap:prepare:ios       # apps/web/ios (SPM) 생성 + Info.plist (tmap/nma
 ### B. Linux 환경에서 GitHub Actions로 자동 크로스 플랫폼 빌드
 저장소를 GitHub에 푸시하면 `.github/workflows/ci.yml`이 자동으로 3개 잡을 병렬 실행합니다:
 1. `test-and-web` (`ubuntu-latest`): 전 워크스페이스 단위 테스트, TypeScript 타입체크, Vite PWA 빌드
-2. `android-capacitor-build` (`ubuntu-latest`): Java 21 + Gradle로 Android Debug APK(`navivote-android-debug-apk`) 빌드 및 아티팩트 업로드
+2. `android-capacitor-build` (`ubuntu-latest`): Java 21 + Gradle로 **`navivote-android-release-apk` (`app-release.apk`, `debuggable=false`, `targetSdk 35`, v1+v2+v3 서명)** 및 `navivote-android-debug-apk` (`app-debug.apk`) 빌드·`apksigner verify`/`aapt2` 검증 후 아티팩트 업로드
 3. `ios-capacitor-build` (`macos-latest`): Xcode `xcodebuild` iOS Simulator 빌드(서명 불필요) + `swiftc -typecheck`로 WidgetKit·ReplayKit Swift 파일 검증
+
+### C. Samsung Galaxy (One UI 7/8) 실기기 APK 설치 체크리스트
+1. GitHub Actions 아티팩트 중 **`navivote-android-release-apk`** (`app-release.apk`, `debuggable=false` + v1/v2/v3 서명 + 커스텀 NaviVote 아이콘)를 우선 다운로드해 설치합니다.
+2. 기존에 다른 서명 키로 설치된 `NaviVote` (`com.navivote.app`)가 폰에 남아 있다면 **먼저 완전히 삭제**한 뒤 새 APK를 설치하세요.
+   - 매 CI 실행마다 서명 키가 바뀌지 않고 덮어쓰기 업데이트를 원한다면 GitHub 저장소 **Settings → Secrets and variables → Actions**에 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` 4개 시크릿을 등록하세요.
+3. Samsung One UI에서 `앱이 설치되지 않았습니다.`가 표시되는 경우 아래 3가지를 순서대로 확인하세요:
+   - **삼성 보안 위험 자동 차단 (Auto Blocker)**: `설정 → 보안 및 개인정보 보호 → 보안 위험 자동 차단`을 일시적으로 **끄기**
+   - **알 수 없는 앱 설치 허용**: `설정 → 애플리케이션 → 우측 상단 ⋮ → 특별한 접근 → 알 수 없는 앱 설치`에서 **내 파일 / Chrome** 허용
+   - **Google Play 프로텍트**: `Play 스토어 → 프로필 → Play 프로텍트 → ⚙ → Play 프로텍트로 앱 검사` 일시 해제 (또는 팝업 시 `무시하고 설치`)
+4. 여전히 거부된다면 PC에 USB로 연결해 정확한 `PackageManager` 거부 코드를 확인하세요:
+   ```bash
+   adb install -r app-release.apk
+   ```
+   (출력되는 `Failure [INSTALL_FAILED_...]` 코드로 원인을 즉시 특정할 수 있습니다.)

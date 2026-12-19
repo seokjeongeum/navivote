@@ -4,7 +4,6 @@
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
-    android:canTakeScreenshot="true"
     android:description="@string/navivote_lane_accessibility_description"
     android:notificationTimeout="400"
     android:packageNames="com.skt.tmap.ku,com.nhn.android.nmap,com.locnall.kimcontrol" />

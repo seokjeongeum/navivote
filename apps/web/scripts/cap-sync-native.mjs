@@ -108,6 +108,155 @@ function patchAndroidManifest() {
   return true;
 }
 
+function patchAndroidBuildGradle() {
+  const gradlePath = path.join(webRoot, 'android', 'app', 'build.gradle');
+  if (!fs.existsSync(gradlePath)) {
+    return false;
+  }
+
+  let gradle = fs.readFileSync(gradlePath, 'utf8');
+
+  // 1. Pin targetSdk = 35 (Android 15 GA) for broad Galaxy One UI compatibility while keeping compileSdk = 37
+  if (!gradle.includes('targetSdk 35') && !gradle.includes('targetSdkVersion 35')) {
+    gradle = gradle.replace(
+      /(minSdkVersion\s+[^\n]+\n)/,
+      '$1        targetSdk 35\n',
+    );
+  }
+
+  // 2. Dynamic versionCode from ANDROID_VERSION_CODE (CI github.run_number) so updates never downgrade
+  gradle = gradle.replace(
+    /versionCode\s+1\b/,
+    'versionCode (System.getenv("ANDROID_VERSION_CODE") ? Integer.parseInt(System.getenv("ANDROID_VERSION_CODE")) : 1)',
+  );
+
+  // 3. Inject v1+v2+v3 signingConfigs (debug + env-driven release) and disable R8 minify so Capacitor plugins stay intact
+  if (!gradle.includes('// NAVIVOTE_SIGNING_CONFIG')) {
+    const signingAndBuildTypes = `    // NAVIVOTE_SIGNING_CONFIG
+    signingConfigs {
+        debug {
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+        release {
+            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+                storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }`;
+
+    const buildTypesRe = /\s*buildTypes\s*\{[\s\S]*?\n\s{4}\}/;
+    if (!buildTypesRe.test(gradle)) {
+      throw new Error('Could not locate buildTypes block in android/app/build.gradle');
+    }
+    gradle = gradle.replace(buildTypesRe, `\n${signingAndBuildTypes}`);
+  }
+
+  fs.writeFileSync(gradlePath, gradle, 'utf8');
+  console.log('[cap-sync-native] Patched android/app/build.gradle (targetSdk 35, dynamic versionCode, v1+v2+v3 signing, release minifyEnabled=false).');
+  return true;
+}
+
+function patchAndroidLauncherIcons() {
+  const resDir = path.join(webRoot, 'android', 'app', 'src', 'main', 'res');
+  if (!fs.existsSync(resDir)) {
+    return false;
+  }
+
+  const drawableDir = path.join(resDir, 'drawable');
+  const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+  const valuesDir = path.join(resDir, 'values');
+  fs.mkdirSync(drawableDir, { recursive: true });
+  fs.mkdirSync(anydpiDir, { recursive: true });
+  fs.mkdirSync(valuesDir, { recursive: true });
+
+  // Remove higher-specificity template foreground so our drawable/ic_launcher_foreground.xml always wins on API 24+
+  const legacyV24Foreground = path.join(resDir, 'drawable-v24', 'ic_launcher_foreground.xml');
+  if (fs.existsSync(legacyV24Foreground)) {
+    fs.unlinkSync(legacyV24Foreground);
+  }
+
+  const bgColorXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0B1222</color>
+</resources>
+`;
+  fs.writeFileSync(path.join(valuesDir, 'ic_launcher_background.xml'), bgColorXml, 'utf8');
+
+  const bgDrawableXml = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0B1222"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#132240"
+        android:pathData="M54,10a44,44 0 1,0 0,88a44,44 0 1,0 0,-88z" />
+</vector>
+`;
+  fs.writeFileSync(path.join(drawableDir, 'ic_launcher_background.xml'), bgDrawableXml, 'utf8');
+
+  // Navigation arrow + 3-provider consensus dots (TMAP blue, Naver green, Kakao amber) inside 66x66 safe zone
+  const fgDrawableXml = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,24 L74,69 L54,59 L34,69 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,28 L54,56 L38,64 Z" />
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M41,76m-4,0a4,4 0 1,1 8,0a4,4 0 1,1 -8,0" />
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M54,76m-4,0a4,4 0 1,1 8,0a4,4 0 1,1 -8,0" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M67,76m-4,0a4,4 0 1,1 8,0a4,4 0 1,1 -8,0" />
+</vector>
+`;
+  fs.writeFileSync(path.join(drawableDir, 'ic_launcher_foreground.xml'), fgDrawableXml, 'utf8');
+
+  const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+`;
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveXml, 'utf8');
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveXml, 'utf8');
+
+  console.log('[cap-sync-native] Injected custom NaviVote Android Adaptive Launcher Icon.');
+  return true;
+}
+
 function main() {
   const ensurePlatforms = parseEnsurePlatforms(process.argv.slice(2));
   for (const platform of ensurePlatforms) {
@@ -122,9 +271,11 @@ function main() {
   }
 
   const iosPatched = patchIosInfoPlist();
-  const androidPatched = patchAndroidManifest();
+  const androidManifestPatched = patchAndroidManifest();
+  const androidGradlePatched = patchAndroidBuildGradle();
+  const androidIconsPatched = patchAndroidLauncherIcons();
 
-  if (!iosPatched && !androidPatched) {
+  if (!iosPatched && !androidManifestPatched && !androidGradlePatched && !androidIconsPatched) {
     console.log('[cap-sync-native] No ios/ or android/ project directory found yet; skipped native patching.');
   }
 }
