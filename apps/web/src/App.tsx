@@ -1,6 +1,6 @@
 import type { LatLng, ProviderLaneObservation } from '@navivote/consensus';
 import { History, Navigation, Search, Settings } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DiagnosticsScreen } from './screens/DiagnosticsScreen';
 import { DriveHudScreen } from './screens/DriveHudScreen';
 import { PreviewScreen } from './screens/PreviewScreen';
@@ -12,6 +12,7 @@ import { subscribeNativeLaneObservations } from './services/platform';
 import {
   appendVoteLog,
   clearVoteLog,
+  hasSavedSettings,
   loadFavorites,
   loadRecents,
   loadSettings,
@@ -31,6 +32,7 @@ import type {
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const modeLockedByUserRef = useRef<boolean>(hasSavedSettings());
   const [favorites] = useState(() => loadFavorites());
   const [recents, setRecents] = useState<RecentPlace[]>(() => loadRecents());
   const [voteLog, setVoteLog] = useState<VoteLogEntry[]>(() => loadVoteLog());
@@ -50,6 +52,11 @@ export function App() {
     try {
       const data = await fetchHealth(baseUrl);
       setHealth(data);
+      const hasAnyLiveKey = Object.values(data.providers).some(Boolean);
+      if (hasAnyLiveKey && !modeLockedByUserRef.current) {
+        modeLockedByUserRef.current = true;
+        setSettings((prev) => (prev.mode === 'live' ? prev : { ...prev, mode: 'live' }));
+      }
     } catch {
       setHealth(null);
     } finally {
@@ -71,6 +78,9 @@ export function App() {
   }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    if ('mode' in patch) {
+      modeLockedByUserRef.current = true;
+    }
     setSettings((prev) => {
       const next = { ...prev, ...patch };
       saveSettings(next);

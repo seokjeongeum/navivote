@@ -66,6 +66,14 @@ function safeWrite(key: string, value: unknown): void {
   }
 }
 
+export function hasSavedSettings(): boolean {
+  try {
+    return window.localStorage.getItem(KEYS.settings) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function loadSettings(): AppSettings {
   const saved = safeRead<Partial<AppSettings>>(KEYS.settings, {});
   return {
