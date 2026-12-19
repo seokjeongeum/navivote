@@ -1,0 +1,261 @@
+import {
+  ALL_PROVIDERS,
+  computeSolarElevationDeg,
+  PROVIDER_LABEL_KO,
+  resolveAutoDayNight,
+  type ProviderId,
+} from '@navivote/consensus';
+import { Activity, ArrowDown, ArrowUp, RefreshCw, Volume2 } from 'lucide-react';
+import { PROVIDER_COLOR } from '../services/format';
+import { speakKo } from '../services/speech';
+import type { AppSettings, HealthResponse, ThemeMode } from '../types/app';
+
+interface SettingsScreenProps {
+  settings: AppSettings;
+  health: HealthResponse | null;
+  checkingHealth: boolean;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onRefreshHealth: () => void;
+  onOpenDiagnostics: () => void;
+}
+
+export function SettingsScreen({
+  settings,
+  health,
+  checkingHealth,
+  onUpdateSettings,
+  onRefreshHealth,
+  onOpenDiagnostics,
+}: SettingsScreenProps) {
+  const movePriority = (idx: number, delta: -1 | 1) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= settings.priorityOrder.length) return;
+    const copy = [...settings.priorityOrder] as ProviderId[];
+    const [item] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, item);
+    onUpdateSettings({ priorityOrder: copy });
+  };
+
+  return (
+    <div className="screen-scroll">
+      <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>설정</h2>
+
+      <button
+        type="button"
+        className="card-elevated row-between"
+        onClick={onOpenDiagnostics}
+        style={{ cursor: 'pointer', textAlign: 'left', borderColor: 'rgba(56,189,248,0.45)' }}
+      >
+        <div>
+          <div style={{ fontWeight: 800, fontSize: 15, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Activity size={16} color="#38bdf8" />
+            실기기 진단 열기 (iOS / 실시간 API)
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+            HTTPS 체크, 딥링크, 음성 잠금 해제, GPS 모니터, 체크리스트
+          </div>
+        </div>
+        <span className="pill pill-majority">열기</span>
+      </button>
+
+      <div className="card stack">
+        <p className="section-label" style={{ marginBottom: 2 }}>
+          동작 모드 및 API 키 상태
+        </p>
+        <div className="segmented" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+          <button
+            type="button"
+            className={settings.mode === 'mock' ? 'active' : ''}
+            onClick={() => onUpdateSettings({ mode: 'mock' })}
+          >
+            데모 모드 (Mock)
+          </button>
+          <button
+            type="button"
+            className={settings.mode === 'live' ? 'active' : ''}
+            onClick={() => onUpdateSettings({ mode: 'live' })}
+          >
+            실시간 모드 (Live)
+          </button>
+        </div>
+
+        <div className="row-between" style={{ marginTop: 4 }}>
+          <span className="muted" style={{ fontSize: 12 }}>
+            실시간 API 키 상태 (서버 기준)
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={checkingHealth}
+            onClick={onRefreshHealth}
+          >
+            <RefreshCw size={13} /> 상태 확인
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+          {ALL_PROVIDERS.map((p) => {
+            const ok = Boolean(health?.providers?.[p]);
+            return (
+              <div
+                key={p}
+                className={`pill ${ok ? 'pill-unanimous' : 'pill-error'}`}
+                style={{ justifyContent: 'center' }}
+              >
+                {PROVIDER_LABEL_KO[p]}: {ok ? '연결' : '키 없음'}
+              </div>
+            );
+          })}
+        </div>
+        {settings.mode === 'live' && (
+          <div className="muted" style={{ fontSize: 12 }}>
+            실시간 모드에서는 키가 없는 공급자에 대해 목 데이터로 대체하지 않고 명시적{' '}
+            <code>MISSING_KEY</code> 오류를 반환합니다.
+          </div>
+        )}
+      </div>
+
+      <div className="card stack">
+        <p className="section-label" style={{ marginBottom: 2 }}>
+          동률(1-1-1 / 1-1) 타이브레이커 정책
+        </p>
+        <div className="segmented" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+          <button
+            type="button"
+            className={settings.tieBreakerPolicy === 'FASTEST_ETA' ? 'active' : ''}
+            onClick={() => onUpdateSettings({ tieBreakerPolicy: 'FASTEST_ETA' })}
+          >
+            연속성 + 최단ETA
+          </button>
+          <button
+            type="button"
+            className={settings.tieBreakerPolicy === 'PROVIDER_PRIORITY' ? 'active' : ''}
+            onClick={() => onUpdateSettings({ tieBreakerPolicy: 'PROVIDER_PRIORITY' })}
+          >
+            연속성 + 우선순위
+          </button>
+        </div>
+        <div className="muted" style={{ fontSize: 12 }}>
+          기존 선택 경로가 최단 동률 경로 대비 120초 이내면 연속성 바이어스를 우선 유지합니다.
+          2-1 다수결은 항상 비가중 다수가 승리하며 이탈 ETA 델타를 배지에 표시합니다.
+        </div>
+      </div>
+
+      <div className="card stack">
+        <p className="section-label" style={{ marginBottom: 2 }}>
+          공급자 우선순위 (동률 및 5초 이내 근접 ETA 시 적용)
+        </p>
+        {settings.priorityOrder.map((provider, idx) => (
+          <div
+            key={provider}
+            className="row-between"
+            style={{
+              background: '#0b1222',
+              border: '1px solid var(--border)',
+              borderRadius: 10,
+              padding: '8px 12px',
+            }}
+          >
+            <div className="row">
+              <span className="tabular muted" style={{ fontWeight: 700, width: 20 }}>
+                {idx + 1}.
+              </span>
+              <strong style={{ color: PROVIDER_COLOR[provider] }}>
+                {PROVIDER_LABEL_KO[provider]}
+              </strong>
+            </div>
+            <div className="row" style={{ gap: 4 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={idx === 0}
+                onClick={() => movePriority(idx, -1)}
+                aria-label={`${PROVIDER_LABEL_KO[provider]} 우선순위 올리기`}
+              >
+                <ArrowUp size={14} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={idx === settings.priorityOrder.length - 1}
+                onClick={() => movePriority(idx, 1)}
+                aria-label={`${PROVIDER_LABEL_KO[provider]} 우선순위 내리기`}
+              >
+                <ArrowDown size={14} />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="card stack">
+        <p className="section-label" style={{ marginBottom: 2 }}>
+          주행 지도 주간 / 야간 테마 (일출·일몰 천문 계산)
+        </p>
+        <div className="segmented">
+          {([
+            ['auto', '자동(일출·일몰)'],
+            ['day', '주간'],
+            ['night', '야간'],
+          ] as Array<[ThemeMode, string]>).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              className={settings.themeMode === mode ? 'active' : ''}
+              onClick={() => onUpdateSettings({ themeMode: mode })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="muted tabular" style={{ fontSize: 12 }}>
+          고정 시간표 대신 현재 GPS 위·경도와 날짜의 태양 고도(현재 동탄 기준{' '}
+          {computeSolarElevationDeg(37.174961, 127.133409).toFixed(1)}° →{' '}
+          {resolveAutoDayNight(37.174961, 127.133409) === 'day' ? '주간' : '야간'}) 및 터널 진입 여부로 자동 전환됩니다.
+        </div>
+      </div>
+
+      <div className="card stack">
+        <div className="row-between">
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>한국어 음성 안내 (TTS)</div>
+            <div className="muted" style={{ fontSize: 12 }}>
+              500m / 200m / 60m 기준 및 의견 분열 안내
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`btn btn-sm ${settings.ttsEnabled ? 'btn-success' : ''}`}
+            onClick={() => onUpdateSettings({ ttsEnabled: !settings.ttsEnabled })}
+          >
+            {settings.ttsEnabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() =>
+            speakKo('300미터 앞 경부고속도로 방면 우회전입니다. 티맵과 네이버가 일치합니다.')
+          }
+        >
+          <Volume2 size={14} /> 음성 테스트 재생
+        </button>
+      </div>
+
+      <div className="card stack">
+        <p className="section-label" style={{ marginBottom: 2 }}>
+          API 프록시 서버 주소 (선택)
+        </p>
+        <input
+          className="input-field"
+          placeholder="비워두면 기본 프록시(/api) 사용"
+          value={settings.apiBaseUrl}
+          onChange={(e) => onUpdateSettings({ apiBaseUrl: e.target.value })}
+        />
+        <div className="muted" style={{ fontSize: 11 }}>
+          외부 Fastify 서버에 연결할 때만 예: <code>http://192.168.0.10:8787</code> 입력
+        </div>
+      </div>
+    </div>
+  );
+}

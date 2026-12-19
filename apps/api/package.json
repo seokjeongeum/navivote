@@ -1,0 +1,24 @@
+{
+  "name": "@navivote/api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "verify:live": "tsx scripts/verify-live.ts",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@navivote/consensus": "*",
+    "dotenv": "^18.0.10",
+    "fastify": "^5.12.10",
+    "tsx": "^4.23.16"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3"
+  }
+}

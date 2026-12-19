@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+apps/web/android/
+apps/web/ios/
+*.log
+.DS_Store

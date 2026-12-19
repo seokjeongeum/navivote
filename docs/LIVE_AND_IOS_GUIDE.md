@@ -1,0 +1,120 @@
+# NaviVote 실시간 API 검증 및 iOS 실기기 테스트 가이드
+
+이 문서는 **실제 3사 API 키 발급 → `verify:live` CLI 점검 → Render/Vercel HTTPS 배포 → iPhone(iOS Safari/PWA) 실기기 진단**까지의 전체 절차를 정리합니다.
+
+---
+
+## 1. 3사 API 키 발급 절차
+
+모든 키는 **서버(`apps/api/.env` 또는 Render 환경 변수)** 에만 저장하며, 클라이언트(`apps/web`) 번들에 절대 넣지 않습니다.
+
+### TMAP (`TMAP_APP_KEY`)
+> 참고: **`https://tmapapi.tmapmobility.com/`** 는 **문서/가이드 사이트**이며, 실제 `appKey` 발급은 **`https://openapi.sk.com/`** 대시보드에서 진행합니다.
+
+1. [SK open API 대시보드](https://openapi.sk.com/) 로그인 → **대시보드 → 앱(App) → 앱 만들기**
+2. 생성된 앱에 **`무료사용(Free)`** 상품 연결 (자동차 경로탐색 무료 한도: 보통 일 1,000건):
+   - *주의 (`HTTP 403 INVALID_API_KEY` 해결)*: 앱 생성 직후 대시보드에 **`0개 상품 이용 중`**으로 표시되면 키가 존재해도 TMAP API 호출이 `403 Forbidden`으로 거절됩니다.
+   - `TMAP 기능` 하단의 **문의하기**는 내비게이션 SDK·유가정보 별도 계약용이므로 문의할 필요가 없습니다.
+   - 대신 좌측 메뉴에서 **`API 사용 요금`** 클릭 → **`무료사용(Free)`** 카드의 **`사용하기`** → **`앱 선택`**에서 생성해 둔 앱(`NaviVote`) 선택 → 약관 동의 → **`사용 신청하기`**를 누르면 즉시 **`1개 상품 이용 중`**으로 활성화됩니다.
+3. 앱 상세의 **앱키(appKey)** 탭에서 발급된 키를 `TMAP_APP_KEY`에 입력
+
+#### 무료 쿼터 보호 및 메모리 캐시 (`apps/api`)
+- `apps/api`는 KST(`Asia/Seoul`) 자정 기준으로 공급자별 일일 호출량을 **메모리**에 집계합니다 (디스크 파일 미생성, 서버 재시작 시 초기화).
+- 기본 임계값(환경 변수로 조정 가능): `TMAP_DAILY_LIMIT=1000`, `NAVER_DAILY_LIMIT=5000`, `KAKAO_DAILY_LIMIT=5000`, `ROUTE_CACHE_TTL_MS=20000` (~50 m 반경 20초 캐시).
+- **90% / 100% 도달 시 경고 전용(`warn_90` / `warn_100`)** 배너를 Preview·HUD·`실기기 진단`·`/health`에 표시하며, 주행 안내가 중단되지 않도록 호출을 차단하지 않습니다. 정확한 과금·사용량은 각 포털 대시보드에서 교차 확인하세요.
+
+### Kakao Mobility + Local (`KAKAO_REST_API_KEY`)
+1. [Kakao Developers](https://developers.kakao.com/) → **앱 → + 앱 생성** 모달 입력 예시:
+   - **앱 이름 (필수)**: `NaviVote`
+   - **회사명 (필수)**: 본인 이름 또는 개인 프로젝트명 (예: `NaviVote Personal`)
+   - **카테고리 (필수)**: 지도 / 교통 / 내비게이션 관련 항목 선택
+   - **앱 대표 도메인**: 선택 사항 (비워두거나 추후 배포한 Vercel HTTPS 주소 입력)
+   - 운영정책 동의 체크 후 **저장**
+2. 생성된 앱 → **앱 키 → REST API 키**를 `KAKAO_REST_API_KEY`에 입력
+3. **제품 설정 → 카카오모빌리티 길찾기(Directions API)** 및 **카카오맵 → 활성화 설정 `ON`** 확인
+   - *참고*: `카카오 길찾기`는 정상(200)인데 `POI 검색 / 역지오코딩`만 **`HTTP 403`**이 발생하면, **Kakao Developers → 앱 → 제품 설정 → 카카오맵(Local) → 활성화 설정을 `ON`**으로 켜야 합니다.
+   - 참고: iOS 카카오 핸드오프는 **키리스 `kakaomap://route?by=CAR` + `https://m.map.kakao.com/scheme/route?...` Universal Link**를 사용하므로 별도 `VITE_KAKAO_JS_KEY`는 필요 없습니다.
+
+### Naver Cloud Platform Directions 5 (`NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`)
+> 현재 NCP 계정에 **`서비스 이용이 불가능한 계정입니다`** 화면이 표시되면, 복구 전까지 **TMAP + Kakao 2사 라이브 모드**로 먼저 진행하세요 (앱과 `npm run verify:live` 모두 2사 모드를 정상 지원합니다).
+
+1. 복구 방법: NCP 콘솔의 **`[My Account > 과금 정보 및 비용 관리 > 결제 정보 관리]`**에서 결제수단을 등록하거나 **`[청구서]`**에서 미납 요금을 납부
+2. 복구 후 **Services → Application Services → Maps** → **Application 등록** 시 **Directions 5** API 체크 (현재 엔드포인트: `https://maps.apigw.ntruss.com/map-direction/v1/driving`)
+3. 발급된 **Client ID** → `NAVER_CLIENT_ID`, **Client Secret** → `NAVER_CLIENT_SECRET` 입력 시 코드 수정 없이 자동으로 3사 모드로 전환됩니다.
+
+---
+
+## 2. 로컬 `verify:live` 스모크 테스트 (2사 부분 키 즉시 지원)
+
+1. 환경 파일 생성:
+   ```bash
+   cp apps/api/.env.example apps/api/.env
+   ```
+2. 발급된 키만 `apps/api/.env`에 입력 (예: **`TMAP_APP_KEY` + `KAKAO_REST_API_KEY` 2개만 있어도 테스트 가능** — 네이버는 `SKIPPED (MISSING_KEY)`로 표시되고 TMAP·카카오 통과 시 exit code `0`).
+3. 스모크 테스트 실행 (기본 경로: **동탄9동 시립도담어린이집 → 판교역**):
+   ```bash
+   npm run verify:live
+   ```
+   좌표 직접 지정 예시:
+   ```bash
+   npm run verify:live -- --origin 37.174961,127.133409 --dest 37.39476,127.11121
+   ```
+- 원본 키 값은 출력되지 않고 `SET (len=...)` / `MISSING_KEY`만 표시됩니다.
+- 설정된 모든 공급자가 통과하면 exit code `0`, 하나라도 실패하면 `1`을 반환합니다.
+
+---
+
+## 3. HTTPS 배포 (Render + Vercel)
+
+iOS Safari는 `http://192.168.x.x` 같은 비보안 원격 출처에서 `navigator.geolocation.watchPosition`, Wake Lock, PWA 홈 화면 추가를 차단하므로 반드시 **HTTPS**로 배포해야 합니다.
+
+### A. Backend (`apps/api`) — Render Blueprint
+1. 저장소를 GitHub에 푸시한 뒤 Render에서 **New → Blueprint** 선택 → 루트의 `render.yaml` 인식
+2. 환경 변수 입력:
+   - `TMAP_APP_KEY`, `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`, `KAKAO_REST_API_KEY`
+   - `CORS_ORIGIN`: Vercel 배포 후 `https://<your-project>.vercel.app` 지정
+3. 배포 완료 후 `https://<your-render-service>.onrender.com/health` 응답 확인
+   - *참고*: Render 무료 플랜은 유휴 시 슬립 후 첫 요청에 30~50초 콜드 스타트가 발생할 수 있습니다.
+
+### B. Frontend PWA (`apps/web`) — Vercel
+1. Vercel에서 같은 저장소를 연결 (루트의 `vercel.json`이 자동 적용됨)
+2. **Environment Variables**에 추가:
+   - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
+3. 배포 후 생성된 HTTPS 주소를 Render의 `CORS_ORIGIN`에 등록하고 Render 서비스 재시작
+
+---
+
+## 4. iPhone(iOS Safari / PWA) 실기기 검증 체크리스트
+
+1. iPhone Safari로 Vercel HTTPS URL 접속
+2. 하단 **공유 → 홈 화면에 추가** 후 홈 화면 아이콘으로 실행 (전체 화면 + Dynamic Island safe area 확인)
+3. **설정 → 실기기 진단 열기** (또는 주행 HUD 우측 **진단** 아이콘) 진입:
+   - `window.isSecureContext`가 **`HTTPS (보안)`** 인지 확인
+   - **실시간 API 스모크 테스트** 버튼 실행 → 3사 키 상태·지연 시간(ms)·오류 코드 확인
+   - **iOS 딥링크 테스트**: `티맵`, `네이버지도`, `카카오맵(스킴)`, `카카오맵(유니버설 링크)` 순서로 실행 확인
+   - **음성 안내(`speechSynthesis`)**: 반드시 **`음성 잠금 해제 (Unlock)`** 를 먼저 탭한 뒤 `ko-KR` 음성 목록 및 테스트 재생 확인 (iOS Safari는 사용자 제스처 이전 타이머/GPS 음성 호출을 차단함)
+   - **실시간 GPS `watchPosition`**: 시작 버튼 탭 → 위치 허용 → `정확도(m)`, `속도(km/h)`, `방위각(°)` 실시간 갱신 확인
+4. 동탄9동 실제 위치에서 **실제 주행 시작 (GPS)** 실행:
+   - 3D 틸트 지도(`pitch 55°`, course-up), 좌측 속도(`km/h`), 하단 현재 행정동 배지(`화성시 동탄구 동탄9동`), 우측 `3D/2D`·`재정렬`·`음성` 버튼, 하단 `안내종료` 버튼 동작 확인
+   - 체크리스트 항목을 PASS로 체크해 결과를 로컬에 기록합니다.
+
+---
+
+## 5. 크로스 플랫폼 Capacitor 9 (Android / iOS) 빌드 및 GitHub Actions CI
+
+`apps/web`은 Capacitor 9과 로컬 네이티브 플러그인(`packages/native-bridge`)을 통해 단일 코드베이스로 Android/iOS 네이티브 앱을 빌드합니다.
+
+### A. 로컬 생성 및 동기화
+```bash
+npm run cap:prepare:android   # apps/web/android 생성 + @navivote/native-bridge Java AccessibilityService 병합
+npm run cap:prepare:ios       # apps/web/ios (SPM) 생성 + Info.plist (tmap/nmap/kakaomap 스킴, Live Activities, GPS) 패치
+```
+- **Android APK 로컬/CI 빌드**: `cd apps/web/android && ./gradlew assembleDebug` (Java 21 + Android SDK 필요)
+- **iOS Xcode 빌드 (macOS)**: `npx --workspace=apps/web cap open ios` → `App` 타깃 실행
+  - 잠금화면 Live Activity 위젯 및 ReplayKit 화면 방송 확장을 실기기 iPhone에 올리려면 Xcode에서 **File → New → Target**으로 Widget Extension / Broadcast Upload Extension을 추가하고 `packages/native-bridge/ios/Extensions/`의 `NaviVoteLiveActivityWidget.swift` · `SampleHandler.swift`와 `NaviVoteActivityAttributes.swift` 및 App Group(`group.com.navivote.app`)을 연결합니다.
+
+### B. Linux 환경에서 GitHub Actions로 자동 크로스 플랫폼 빌드
+저장소를 GitHub에 푸시하면 `.github/workflows/ci.yml`이 자동으로 3개 잡을 병렬 실행합니다:
+1. `test-and-web` (`ubuntu-latest`): 전 워크스페이스 단위 테스트, TypeScript 타입체크, Vite PWA 빌드
+2. `android-capacitor-build` (`ubuntu-latest`): Java 21 + Gradle로 Android Debug APK(`navivote-android-debug-apk`) 빌드 및 아티팩트 업로드
+3. `ios-capacitor-build` (`macos-latest`): Xcode `xcodebuild` iOS Simulator 빌드(서명 불필요) + `swiftc -typecheck`로 WidgetKit·ReplayKit Swift 파일 검증

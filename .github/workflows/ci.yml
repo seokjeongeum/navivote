@@ -1,0 +1,96 @@
+name: NaviVote Cross-Platform CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-and-web:
+    name: Unit Tests, Typecheck & Web PWA Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build:web
+
+      - name: Upload Web PWA dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: navivote-web-dist
+          path: apps/web/dist
+
+  android-capacitor-build:
+    name: Android Capacitor Debug APK (Java + AccessibilityService)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - run: npm ci
+      - run: npm run cap:prepare:android
+
+      - name: Build Android Debug APK
+        working-directory: apps/web/android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Android Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: navivote-android-debug-apk
+          path: apps/web/android/app/build/outputs/apk/debug/*.apk
+
+  ios-capacitor-build:
+    name: iOS Capacitor Simulator Build (Swift SPM + ActivityKit + Extensions)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm run cap:prepare:ios
+
+      - name: Build iOS App target (unsigned Simulator verification)
+        working-directory: apps/web/ios/App
+        run: |
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Typecheck WidgetKit & ReplayKit Swift extensions
+        run: |
+          SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios16.2-simulator \
+            packages/native-bridge/ios/Sources/NaviVoteNativeBridge/NaviVoteActivityAttributes.swift \
+            packages/native-bridge/ios/Extensions/NaviVoteLiveActivityWidget.swift
+          swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios16.2-simulator \
+            packages/native-bridge/ios/Extensions/SampleHandler.swift

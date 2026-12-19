@@ -1,0 +1,21 @@
+{
+  "name": "navivote",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "npm --workspace=packages/consensus test && npm --workspace=packages/native-bridge test && npm --workspace=apps/api test",
+    "typecheck": "npm --workspace=packages/consensus run typecheck && npm --workspace=packages/native-bridge run typecheck && npm --workspace=apps/api run typecheck && npm --workspace=apps/web run typecheck",
+    "dev:api": "npm --workspace=apps/api run dev",
+    "dev:web": "npm --workspace=apps/web run dev",
+    "build:web": "npm --workspace=apps/web run build",
+    "cap:prepare": "npm --workspace=apps/web run cap:prepare",
+    "cap:prepare:android": "npm --workspace=apps/web run cap:prepare:android",
+    "cap:prepare:ios": "npm --workspace=apps/web run cap:prepare:ios",
+    "cap:sync": "npm --workspace=apps/web run cap:sync",
+    "verify:live": "npm --workspace=apps/api run verify:live"
+  }
+}

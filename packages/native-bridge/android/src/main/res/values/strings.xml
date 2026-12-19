@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navivote_lane_accessibility_label">NaviVote 차로 안내 다수결</string>
+    <string name="navivote_lane_accessibility_description">티맵·네이버 지도·카카오내비 화면의 차로 안내 정보를 읽어 NaviVote 3사 차로 다수결에 반영합니다.</string>
+</resources>

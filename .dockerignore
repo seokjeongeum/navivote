@@ -1,0 +1,10 @@
+node_modules
+**/node_modules
+apps/web
+packages/native-bridge
+apps/api/.env
+.env
+.env.*
+dist
+.git
+*.log

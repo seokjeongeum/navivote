@@ -1,0 +1,802 @@
+import {
+  ALL_PROVIDERS,
+  computeSolarElevationDeg,
+  PROVIDER_LABEL_KO,
+  resolveAutoDayNight,
+  voteLaneGuidance,
+  type LatLng,
+  type ProviderId,
+  type ProviderLaneObservation,
+} from '@navivote/consensus';
+import {
+  Activity,
+  ArrowLeft,
+  CheckCircle2,
+  Circle,
+  ExternalLink,
+  Globe,
+  Image as ImageIcon,
+  LocateFixed,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Volume2,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { LaneGuidanceBar } from '../components/LaneGuidanceBar';
+import { requestConsensus } from '../services/apiClient';
+import { buildProviderDeepLinks } from '../services/deepLinks';
+import { formatDurationKo, PROVIDER_COLOR } from '../services/format';
+import { analyzeLaneBarScreenshot } from '../services/laneScreenshotAnalyzer';
+import {
+  getNativeBridgeCapabilities,
+  getRuntimeLabelKo,
+  isNativeRuntime,
+  openAndroidAccessibilitySettings,
+  openExternalNavLink,
+  pullLatestIosReplayKitObservation,
+  watchPlatformPosition,
+  type PlatformWatchHandle,
+} from '../services/platform';
+import { getKoVoices, isSpeechSupported, isSpeechUnlocked, speakKo, unlockSpeechKo } from '../services/speech';
+import { loadDiagChecklist, saveDiagChecklist } from '../services/storage';
+import type {
+  AppSettings,
+  ConsensusResponse,
+  DiagChecklist,
+  DiagChecklistKey,
+  HealthResponse,
+} from '../types/app';
+
+interface DiagnosticsScreenProps {
+  settings: AppSettings;
+  health: HealthResponse | null;
+  capturedLaneObservations: ProviderLaneObservation[];
+  onUpdateLaneObservations: (obs: ProviderLaneObservation[]) => void;
+  onRefreshHealth: () => void;
+  onBack: () => void;
+}
+
+const DONGTAN_ORIGIN: LatLng = { lat: 37.174961, lng: 127.133409 };
+const PANGYO_DEST: LatLng = { lat: 37.39476, lng: 127.11121 };
+
+const CHECKLIST_ITEMS: Array<{ key: DiagChecklistKey; label: string; group: string }> = [
+  { key: 'tmapLive', label: 'TMAP 실시간 경로 응답 확인', group: 'API' },
+  { key: 'naverLive', label: '네이버 Directions 5 실시간 응답 확인', group: 'API' },
+  { key: 'kakaoLive', label: '카카오 길찾기 / 역지오코딩 실시간 확인', group: 'API' },
+  { key: 'tmapLink', label: 'iOS 티맵 앱 실행 (tmap://)', group: '딥링크' },
+  { key: 'naverLink', label: 'iOS 네이버지도 앱 실행 (nmap://)', group: '딥링크' },
+  { key: 'kakaoLink', label: 'iOS 카카오맵 실행 (스킴/유니버설 링크)', group: '딥링크' },
+  { key: 'ttsUnlock', label: 'iOS speechSynthesis 잠금 해제 및 ko-KR 음성 확인', group: '음성' },
+  { key: 'gpsWatch', label: '실기기 GPS watchPosition 정확도·속도·방위각 확인', group: '센서' },
+  { key: 'wakeLock', label: '주행 중 화면 꺼짐 방지(Wake Lock) 확인', group: '센서' },
+];
+
+export function DiagnosticsScreen({
+  settings,
+  health,
+  capturedLaneObservations,
+  onUpdateLaneObservations,
+  onRefreshHealth,
+  onBack,
+}: DiagnosticsScreenProps) {
+  const [testingLive, setTestingLive] = useState(false);
+  const [liveResult, setLiveResult] = useState<{
+    latencyMs: number;
+    data: ConsensusResponse;
+  } | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
+
+  const [ttsStatus, setTtsStatus] = useState<string>(
+    isSpeechUnlocked() ? '이미 잠금 해제됨' : '잠금 해제 대기 중',
+  );
+  const [koVoices, setKoVoices] = useState<string[]>(() =>
+    getKoVoices().map((v) => `${v.name} (${v.lang})`),
+  );
+
+  const [watchingGps, setWatchingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsSample, setGpsSample] = useState<{
+    lat: number;
+    lng: number;
+    accuracy: number;
+    speedKmh: number | null;
+    heading: number | null;
+    ticks: number;
+    at: number;
+  } | null>(null);
+  const watchHandleRef = useRef<PlatformWatchHandle | null>(null);
+  const [nativeCaps, setNativeCaps] = useState<{
+    platform: 'web' | 'ios' | 'android';
+    liveActivitySupported: boolean;
+    accessibilityCapture: boolean;
+    replayKitAppGroup: boolean;
+  } | null>(null);
+
+  const [checklist, setChecklist] = useState<DiagChecklist>(() => loadDiagChecklist());
+  const [laneNote, setLaneNote] = useState<string | null>(null);
+  const [laneCountInput, setLaneCountInput] = useState<number>(7);
+
+  const laneVotePreview = useMemo(
+    () => voteLaneGuidance(capturedLaneObservations, settings.priorityOrder),
+    [capturedLaneObservations, settings.priorityOrder],
+  );
+
+  const handleScreenshotUpload = async (provider: ProviderId, file: File | undefined) => {
+    if (!file) return;
+    try {
+      const analyzed = await analyzeLaneBarScreenshot(file, provider, laneCountInput);
+      const next = [
+        ...capturedLaneObservations.filter((o) => o.provider !== provider),
+        analyzed.observation,
+      ];
+      onUpdateLaneObservations(next);
+      setLaneNote(`${PROVIDER_LABEL_KO[provider]}: ${analyzed.confidenceNote}`);
+    } catch (err) {
+      setLaneNote(err instanceof Error ? err.message : '스크린샷 차로 분석 실패');
+    }
+  };
+
+  const toggleLaneSlot = (provider: ProviderId, slotIndex: number) => {
+    const next = capturedLaneObservations.map((obs) => {
+      if (obs.provider !== provider) return obs;
+      return {
+        ...obs,
+        observedAt: Date.now(),
+        lanes: obs.lanes.map((slot, idx) =>
+          idx === slotIndex ? { ...slot, recommended: !slot.recommended } : slot,
+        ),
+      };
+    });
+    onUpdateLaneObservations(next);
+  };
+
+  const loadBangbaeSampleLanes = () => {
+    const now = Date.now();
+    const make7 = (provider: ProviderId, rec: number[]): ProviderLaneObservation => ({
+      provider,
+      observedAt: now,
+      distanceM: 444,
+      source: 'MOCK_FIXTURE',
+      lanes: [
+        { arrows: ['UTURN'], recommended: rec.includes(0) },
+        { arrows: ['LEFT'], recommended: rec.includes(1) },
+        { arrows: ['LEFT'], recommended: rec.includes(2) },
+        { arrows: ['LEFT'], recommended: rec.includes(3) },
+        { arrows: ['STRAIGHT'], recommended: rec.includes(4) },
+        { arrows: ['RIGHT'], recommended: rec.includes(5) },
+        { arrows: ['RIGHT'], recommended: rec.includes(6) },
+      ],
+    });
+    onUpdateLaneObservations([
+      make7('tmap', [1, 2, 3]),
+      make7('naver', [1, 2, 3]),
+      make7('kakao', [1, 2, 3]),
+    ]);
+    setLaneNote('11:02 양재2동 3사 7차로 샘플 적용됨 (주행 HUD에도 연동됩니다)');
+  };
+
+  const native = isNativeRuntime();
+  const runtimeLabel = getRuntimeLabelKo();
+  const secure = native || (typeof window !== 'undefined' && window.isSecureContext);
+  const hasGeo = native || (typeof navigator !== 'undefined' && 'geolocation' in navigator);
+  const hasWakeLock = native || (typeof navigator !== 'undefined' && 'wakeLock' in navigator);
+  const hasSpeech = isSpeechSupported();
+
+  useEffect(() => {
+    void getNativeBridgeCapabilities().then(setNativeCaps);
+  }, []);
+
+  useEffect(() => {
+    if (!hasSpeech || native) return;
+    const onVoicesChanged = () => {
+      setKoVoices(getKoVoices().map((v) => `${v.name} (${v.lang})`));
+    };
+    window.speechSynthesis.addEventListener?.('voiceschanged', onVoicesChanged);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', onVoicesChanged);
+    };
+  }, [hasSpeech, native]);
+
+  useEffect(() => {
+    return () => {
+      watchHandleRef.current?.stop();
+      watchHandleRef.current = null;
+    };
+  }, []);
+
+  const toggleCheck = (key: DiagChecklistKey) => {
+    setChecklist((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      saveDiagChecklist(next);
+      return next;
+    });
+  };
+
+  const runLiveSmokeTest = async () => {
+    setTestingLive(true);
+    setLiveError(null);
+    const origin = gpsSample ? { lat: gpsSample.lat, lng: gpsSample.lng } : DONGTAN_ORIGIN;
+    const started = Date.now();
+    try {
+      const data = await requestConsensus({
+        apiBaseUrl: settings.apiBaseUrl,
+        origin,
+        destination: PANGYO_DEST,
+        preference: 'RECOMMENDED',
+        mode: 'live',
+        tieBreakerPolicy: settings.tieBreakerPolicy,
+        priorityOrder: settings.priorityOrder,
+      });
+      setLiveResult({ latencyMs: Date.now() - started, data });
+      onRefreshHealth();
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : '실시간 스모크 테스트 실패');
+    } finally {
+      setTestingLive(false);
+    }
+  };
+
+  const toggleGpsWatch = () => {
+    if (watchingGps) {
+      watchHandleRef.current?.stop();
+      watchHandleRef.current = null;
+      setWatchingGps(false);
+      return;
+    }
+    if (!hasGeo) {
+      setGpsError('이 환경에서는 Geolocation을 지원하지 않습니다.');
+      return;
+    }
+    setGpsError(null);
+    setWatchingGps(true);
+    watchHandleRef.current = watchPlatformPosition(
+      (fix) => {
+        setGpsSample((prev) => ({
+          lat: fix.latitude,
+          lng: fix.longitude,
+          accuracy: fix.accuracy,
+          speedKmh: fix.speedMs !== null ? Math.max(0, Math.round(fix.speedMs * 3.6)) : null,
+          heading: fix.headingDeg !== null ? Math.round(fix.headingDeg) : null,
+          ticks: (prev?.ticks ?? 0) + 1,
+          at: fix.timestamp,
+        }));
+      },
+      (msg) => {
+        setGpsError(msg);
+        setWatchingGps(false);
+      },
+    );
+  };
+
+  const handleUnlockSpeech = () => {
+    const res = unlockSpeechKo();
+    setTtsStatus(res.message);
+    setKoVoices(getKoVoices().map((v) => `${v.name} (${v.lang})`));
+  };
+
+  const testOrigin = gpsSample ? { lat: gpsSample.lat, lng: gpsSample.lng } : DONGTAN_ORIGIN;
+  const links = buildProviderDeepLinks(testOrigin, '동탄9동', PANGYO_DEST, '판교역');
+  const doneCount = Object.values(checklist).filter(Boolean).length;
+
+  return (
+    <div className="screen-scroll">
+      <div className="row-between">
+        <button type="button" className="btn btn-sm" onClick={onBack}>
+          <ArrowLeft size={16} /> 뒤로
+        </button>
+        <span className="pill pill-majority">
+          <Activity size={12} /> 실기기 진단
+        </span>
+      </div>
+
+      <div>
+        <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>크로스 플랫폼 · 실시간 API 진단</h2>
+        <div className="muted" style={{ fontSize: 12 }}>
+          런타임: {runtimeLabel} · 기준 출발지: {gpsSample ? '실시간 GPS 좌표' : '동탄9동 시립도담어린이집'} → 판교역
+        </div>
+      </div>
+
+      {/* 1. Runtime & capabilities */}
+      <div className="card stack">
+        <p className="section-label" style={{ marginBottom: 0 }}>
+          1. 크로스 플랫폼 런타임 & 네이티브 브리지
+        </p>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+          <span className="pill pill-majority">{runtimeLabel}</span>
+          <span className={`pill ${secure ? 'pill-unanimous' : 'pill-error'}`}>
+            {secure ? <ShieldCheck size={12} /> : <ShieldAlert size={12} />}
+            {native ? '네이티브 앱 보안 컨텍스트' : secure ? 'HTTPS / 보안 출처' : '비보안 HTTP (iOS GPS 제한)'}
+          </span>
+          <span className={`pill ${hasGeo ? 'pill-unanimous' : 'pill-error'}`}>
+            GPS {hasGeo ? '지원' : '미지원'}
+          </span>
+          <span className={`pill ${hasSpeech ? 'pill-unanimous' : 'pill-error'}`}>
+            음성 {native ? '네이티브 TTS' : hasSpeech ? '지원' : '미지원'}
+          </span>
+          <span className={`pill ${hasWakeLock ? 'pill-unanimous' : 'pill-tie'}`}>
+            WakeLock {native ? 'KeepAwake' : hasWakeLock ? '지원' : '미지원'}
+          </span>
+          <span className="pill tabular">
+            태양 고도 {computeSolarElevationDeg(testOrigin.lat, testOrigin.lng).toFixed(1)}° (
+            {resolveAutoDayNight(testOrigin.lat, testOrigin.lng) === 'day' ? '주간' : '야간'})
+          </span>
+        </div>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+          <span className={`pill ${nativeCaps?.liveActivitySupported ? 'pill-unanimous' : ''}`}>
+            iOS Live Activity: {nativeCaps?.liveActivitySupported ? '활성' : native ? '비활성' : 'iOS 앱 전용'}
+          </span>
+          <span className={`pill ${nativeCaps?.accessibilityCapture ? 'pill-unanimous' : ''}`}>
+            Android 차로 접근성: {nativeCaps?.accessibilityCapture ? '준비됨' : 'Android 앱 전용'}
+          </span>
+          <span className={`pill ${nativeCaps?.replayKitAppGroup ? 'pill-unanimous' : ''}`}>
+            iOS ReplayKit 그룹: {nativeCaps?.replayKitAppGroup ? '연결됨' : 'iOS 앱 전용'}
+          </span>
+        </div>
+        {native && nativeCaps?.accessibilityCapture && (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => void openAndroidAccessibilitySettings()}
+          >
+            Android 접근성 설정 열기 (3사 차로 자동 수신)
+          </button>
+        )}
+        {native && nativeCaps?.replayKitAppGroup && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              void pullLatestIosReplayKitObservation().then((obs) => {
+                if (obs) {
+                  onUpdateLaneObservations([
+                    ...capturedLaneObservations.filter((o) => o.provider !== obs.provider),
+                    obs,
+                  ]);
+                  setLaneNote(`iOS ReplayKit 관측치 반영 (${PROVIDER_LABEL_KO[obs.provider]})`);
+                } else {
+                  setLaneNote('아직 App Group에 저장된 ReplayKit 차로 프레임이 없습니다.');
+                }
+              });
+            }}
+          >
+            iOS ReplayKit 최신 차로 관측 불러오기
+          </button>
+        )}
+        {!secure && (
+          <div className="alert-box">
+            현재 비보안 HTTP 환경입니다. iPhone Safari에서는 Vercel/Render <strong>HTTPS</strong> 주소로
+            접속해야 <code>watchPosition</code>, Wake Lock, 홈 화면 설치가 정상 동작합니다.
+          </div>
+        )}
+      </div>
+
+      {/* 2. Live API smoke test */}
+      <div className="card stack">
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0 }}>
+            2. 실시간 API 스모크 테스트 (mode=live)
+          </p>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={testingLive}
+            onClick={() => void runLiveSmokeTest()}
+            style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            <RefreshCw size={13} className={testingLive ? 'spin' : undefined} />
+            {testingLive ? '호출 중…' : '실시간 테스트'}
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+          {ALL_PROVIDERS.map((p) => {
+            const ok = Boolean(health?.providers?.[p]);
+            return (
+              <div
+                key={p}
+                className={`pill ${ok ? 'pill-unanimous' : 'pill-error'}`}
+                style={{ justifyContent: 'center' }}
+              >
+                {PROVIDER_LABEL_KO[p]}: {ok ? '키 있음' : '키 없음'}
+              </div>
+            );
+          })}
+        </div>
+
+        {(liveResult?.data.quota ?? health?.quota) && (() => {
+          const q = (liveResult?.data.quota ?? health?.quota)!;
+          return (
+            <div
+              className="stack"
+              style={{
+                background: '#0b1222',
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: '8px 10px',
+                gap: 6,
+                fontSize: 11,
+              }}
+            >
+              <div className="row-between muted tabular" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ whiteSpace: 'nowrap' }}>KST {q.dateKst} 호출량 (메모리)</span>
+                <span style={{ whiteSpace: 'nowrap' }}>
+                  캐시 히트 {q.cacheHits}건 ({Math.round(q.cacheTtlMs / 1000)}초)
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                {ALL_PROVIDERS.map((p) => {
+                  const st = q.providers[p];
+                  const color =
+                    st.level === 'warn_100'
+                      ? '#fda4af'
+                      : st.level === 'warn_90'
+                        ? '#fcd34d'
+                        : 'var(--text-secondary)';
+                  return (
+                    <div key={p} className="tabular" style={{ color, textAlign: 'center', fontWeight: 700 }}>
+                      {PROVIDER_LABEL_KO[p]} {st.used.toLocaleString('ko-KR')}/{st.limit.toLocaleString('ko-KR')}
+                    </div>
+                  );
+                })}
+              </div>
+              {q.warnings.length > 0 && (
+                <div
+                  className="alert-box"
+                  style={{
+                    borderColor: 'rgba(245,158,11,0.55)',
+                    background: 'rgba(245,158,11,0.14)',
+                    color: '#fde68a',
+                    fontSize: 11,
+                    padding: '6px 8px',
+                  }}
+                >
+                  {q.warnings.map((w, idx) => (
+                    <div key={idx}>{w}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {liveError && <div className="alert-box">{liveError}</div>}
+
+        {liveResult && (
+          <div className="stack" style={{ gap: 6 }}>
+            <div className="muted tabular" style={{ fontSize: 12 }}>
+              응답 시간: {liveResult.latencyMs}ms · 합의 상태: {liveResult.data.vote.status}
+            </div>
+            {liveResult.data.routes.map((r) => (
+              <div
+                key={r.provider}
+                className="row-between"
+                style={{
+                  background: '#0b1222',
+                  border: `1px solid ${PROVIDER_COLOR[r.provider]}`,
+                  borderRadius: 8,
+                  padding: '6px 10px',
+                  fontSize: 12,
+                }}
+              >
+                <strong style={{ color: PROVIDER_COLOR[r.provider] }}>
+                  {PROVIDER_LABEL_KO[r.provider]} PASS
+                </strong>
+                <span className="tabular">
+                  {(r.summary.totalDistanceM / 1000).toFixed(1)}km ·{' '}
+                  {formatDurationKo(r.summary.totalDurationSec)}
+                </span>
+              </div>
+            ))}
+            {liveResult.data.errors.map((e, idx) => (
+              <div key={`${e.provider}-${idx}`} className="alert-box" style={{ fontSize: 12 }}>
+                <strong>{PROVIDER_LABEL_KO[e.provider]}</strong> ({e.code}): {e.message}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 3. Native / Mobile Deep-Link tester */}
+      <div className="card stack">
+        <p className="section-label" style={{ marginBottom: 0 }}>
+          3. 외부 내비 딥링크 테스트 (티맵 / 네이버 / 카카오)
+        </p>
+        {links.map((item) => (
+          <div
+            key={item.provider}
+            className="stack"
+            style={{
+              background: '#0b1222',
+              border: '1px solid var(--border)',
+              borderRadius: 10,
+              padding: 10,
+              gap: 6,
+            }}
+          >
+            <strong style={{ color: PROVIDER_COLOR[item.provider], fontSize: 13 }}>
+              {item.label}
+            </strong>
+            <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              <a
+                href={item.appUrl}
+                onClick={
+                  native
+                    ? (e) => {
+                        e.preventDefault();
+                        void openExternalNavLink(item);
+                      }
+                    : undefined
+                }
+                className="btn btn-sm btn-primary"
+                style={{ flex: 1, minWidth: 96, textDecoration: 'none' }}
+              >
+                <ExternalLink size={12} /> 앱 스킴
+              </a>
+              {item.universalUrl && (
+                <a
+                  href={item.universalUrl}
+                  className="btn btn-sm btn-warning"
+                  style={{ flex: 1, minWidth: 118, textDecoration: 'none' }}
+                >
+                  <ExternalLink size={12} /> 유니버설 링크
+                </a>
+              )}
+              <a
+                href={item.webUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-sm"
+                style={{ flex: 1, minWidth: 88, textDecoration: 'none' }}
+              >
+                <Globe size={12} /> 웹 폴백
+              </a>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* 4. iOS speechSynthesis tester */}
+      <div className="card stack">
+        <p className="section-label" style={{ marginBottom: 0 }}>
+          4. iOS 음성 안내 (speechSynthesis) 테스트
+        </p>
+        <div className="row" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-success"
+            style={{ flex: 1 }}
+            onClick={handleUnlockSpeech}
+          >
+            <Volume2 size={14} /> 음성 잠금 해제 (Unlock)
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ flex: 1 }}
+            onClick={() =>
+              speakKo('500미터 앞 경부고속도로 방면 진입입니다. 티맵과 네이버가 일치합니다.')
+            }
+          >
+            안내 문구 재생
+          </button>
+        </div>
+        <div className="muted" style={{ fontSize: 12 }}>
+          상태: {ttsStatus} · 감지된 한국어 음성: {koVoices.length}개
+        </div>
+        {koVoices.length > 0 && (
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+            {koVoices.slice(0, 6).join(', ')}
+          </div>
+        )}
+      </div>
+
+      {/* 5. Live GPS watchPosition monitor */}
+      <div className="card stack">
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0 }}>
+            5. 실시간 GPS watchPosition 모니터
+          </p>
+          <button
+            type="button"
+            className={`btn btn-sm ${watchingGps ? 'btn-danger' : 'btn-primary'}`}
+            onClick={toggleGpsWatch}
+          >
+            <LocateFixed size={14} /> {watchingGps ? '감시 중지' : 'GPS 시작'}
+          </button>
+        </div>
+        {gpsError && <div className="alert-box">{gpsError}</div>}
+        {gpsSample ? (
+          <div
+            className="tabular"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 6,
+              fontSize: 12,
+              background: '#0b1222',
+              padding: 10,
+              borderRadius: 10,
+              border: '1px solid var(--border)',
+            }}
+          >
+            <div>위도: {gpsSample.lat.toFixed(6)}</div>
+            <div>경도: {gpsSample.lng.toFixed(6)}</div>
+            <div>정확도: ±{Math.round(gpsSample.accuracy)} m</div>
+            <div>속도: {gpsSample.speedKmh ?? '—'} km/h</div>
+            <div>방위각: {gpsSample.heading ?? '—'}°</div>
+            <div>수신 틱: {gpsSample.ticks}회</div>
+          </div>
+        ) : (
+          <div className="muted" style={{ fontSize: 12 }}>
+            아직 수신된 GPS 좌표가 없습니다.
+          </div>
+        )}
+      </div>
+
+      {/* 6. Persistent real-device checklist */}
+      <div className="card stack">
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0 }}>
+            6. 실기기 검증 체크리스트
+          </p>
+          <span className="pill pill-majority tabular">
+            {doneCount} / {CHECKLIST_ITEMS.length} 완료
+          </span>
+        </div>
+        {CHECKLIST_ITEMS.map((item) => {
+          const checked = checklist[item.key];
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => toggleCheck(item.key)}
+              className="row-between"
+              style={{
+                background: checked ? 'rgba(16,185,129,0.1)' : '#0b1222',
+                border: `1px solid ${checked ? 'rgba(16,185,129,0.45)' : 'var(--border)'}`,
+                borderRadius: 10,
+                padding: '10px 12px',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              <div className="row" style={{ gap: 8 }}>
+                {checked ? (
+                  <CheckCircle2 size={16} color="#34d399" />
+                ) : (
+                  <Circle size={16} color="#64748b" />
+                )}
+                <span style={{ fontSize: 13, fontWeight: 600 }}>{item.label}</span>
+              </div>
+              <span className="pill" style={{ fontSize: 10, padding: '2px 7px' }}>
+                {item.group}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 7. On-device 3-provider screenshot lane bar analyzer & majority voter (zero REST APIs) */}
+      <div className="card stack">
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0 }}>
+            7. 3사 스크린샷 차로 다수결 (온디바이스 분석 · REST API 미사용)
+          </p>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={loadBangbaeSampleLanes}
+            style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            양재2동 샘플
+          </button>
+        </div>
+
+        <div className="muted" style={{ fontSize: 12 }}>
+          TMAP · 네이버지도 · 카카오내비 화면 캡처를 올리면 브라우저 <code>&lt;canvas&gt;</code>가 하단 차로 바를
+          분석해 3사 다수결 차로를 계산합니다. (iOS 백그라운드 화면 캡처는 OS 샌드박스로 제한되므로 스크린샷 분석 또는
+          Android Accessibility / iOS ReplayKit 포그라운드 브로드캐스트로 입력합니다.)
+        </div>
+
+        <div className="row-between" style={{ gap: 8 }}>
+          <span className="muted" style={{ fontSize: 12 }}>분석 차로 수</span>
+          <div className="row" style={{ gap: 4 }}>
+            {[5, 6, 7].map((cnt) => (
+              <button
+                key={cnt}
+                type="button"
+                className={`btn btn-sm ${laneCountInput === cnt ? 'btn-primary' : ''}`}
+                onClick={() => setLaneCountInput(cnt)}
+                style={{ minWidth: 42, padding: '0 8px' }}
+              >
+                {cnt}차로
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+          {ALL_PROVIDERS.map((p) => (
+            <label
+              key={p}
+              className="btn btn-sm"
+              style={{
+                cursor: 'pointer',
+                borderColor: PROVIDER_COLOR[p],
+                fontSize: 12,
+                padding: '0 6px',
+              }}
+            >
+              <ImageIcon size={12} />
+              {PROVIDER_LABEL_KO[p]}
+              <input
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={(e) => void handleScreenshotUpload(p, e.target.files?.[0])}
+              />
+            </label>
+          ))}
+        </div>
+
+        {laneNote && (
+          <div className="alert-box alert-info" style={{ fontSize: 12, padding: '6px 10px' }}>
+            {laneNote}
+          </div>
+        )}
+
+        {capturedLaneObservations.map((obs) => (
+          <div
+            key={obs.provider}
+            className="stack"
+            style={{
+              background: '#0b1222',
+              border: `1px solid ${PROVIDER_COLOR[obs.provider]}`,
+              borderRadius: 10,
+              padding: 8,
+              gap: 6,
+            }}
+          >
+            <div className="row-between" style={{ fontSize: 12 }}>
+              <strong style={{ color: PROVIDER_COLOR[obs.provider] }}>
+                {PROVIDER_LABEL_KO[obs.provider]} ({obs.lanes.length}차로)
+              </strong>
+              <span className="muted" style={{ fontSize: 10 }}>
+                {obs.source}
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+              {obs.lanes.map((slot, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  className={`btn btn-sm ${slot.recommended ? 'btn-primary' : ''}`}
+                  onClick={() => toggleLaneSlot(obs.provider, idx)}
+                  style={{ minHeight: 30, minWidth: 34, padding: '0 6px', fontSize: 11 }}
+                >
+                  {idx + 1}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+
+        {laneVotePreview && <LaneGuidanceBar laneVote={laneVotePreview} theme="night" />}
+
+        {capturedLaneObservations.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            onClick={() => {
+              onUpdateLaneObservations([]);
+              setLaneNote('입력된 차로 관측을 초기화했습니다.');
+            }}
+          >
+            차로 관측 초기화
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

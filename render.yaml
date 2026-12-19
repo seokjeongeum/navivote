@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: navivote-api
+    runtime: docker
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: NODE_ENV
+        value: production
+      # Set your Vercel HTTPS origin after deploying apps/web (comma-separated allowed)
+      - key: CORS_ORIGIN
+        sync: false
+      - key: TMAP_APP_KEY
+        sync: false
+      - key: NAVER_CLIENT_ID
+        sync: false
+      - key: NAVER_CLIENT_SECRET
+        sync: false
+      - key: KAKAO_REST_API_KEY
+        sync: false
+      - key: TMAP_DAILY_LIMIT
+        value: 1000
+      - key: NAVER_DAILY_LIMIT
+        value: 5000
+      - key: KAKAO_DAILY_LIMIT
+        value: 5000
+      - key: ROUTE_CACHE_TTL_MS
+        value: 20000

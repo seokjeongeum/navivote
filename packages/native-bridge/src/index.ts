@@ -1,0 +1,225 @@
+import {
+  Capacitor,
+  registerPlugin,
+  type PluginListenerHandle,
+} from '@capacitor/core';
+import {
+  maneuverToKo,
+  type NextTurnVote,
+  type NormalizedRoute,
+  type ProviderId,
+  type ProviderLaneObservation,
+} from '@navivote/consensus';
+
+export interface LiveActivityStatePayload {
+  statusLabel: string;
+  primaryManeuver: string;
+  primaryDistanceText: string;
+  primaryRoadName: string;
+  secondaryHint: string;
+  arrivalClockKo: string;
+  remainingDistanceText: string;
+  remainingMinutesText: string;
+  progressRatio: number;
+  tmapSummary: string;
+  naverSummary: string;
+  kakaoSummary: string;
+}
+
+export interface NaviVoteLiveActivityPlugin {
+  isSupported(): Promise<{ supported: boolean; platform: string }>;
+  startActivity(options: {
+    destinationName: string;
+    state: LiveActivityStatePayload;
+  }): Promise<{ started: boolean; activityId: string | null }>;
+  updateActivity(options: {
+    state: LiveActivityStatePayload;
+  }): Promise<{ updated: boolean }>;
+  endActivity(): Promise<{ ended: boolean }>;
+}
+
+export interface LaneObservationEvent {
+  payloadJson: string;
+}
+
+export interface NaviVoteLaneCapturePlugin {
+  getCapabilities(): Promise<{
+    platform: string;
+    accessibilityCapture: boolean;
+    replayKitAppGroup: boolean;
+  }>;
+  startListening(): Promise<{ listening: boolean }>;
+  stopListening(): Promise<{ listening: boolean }>;
+  openAccessibilitySettings(): Promise<{ opened: boolean }>;
+  readLatestIosObservation(): Promise<{ payloadJson: string | null }>;
+  addListener(
+    eventName: 'laneObservation',
+    listenerFunc: (event: LaneObservationEvent) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
+class NaviVoteLiveActivityWeb implements NaviVoteLiveActivityPlugin {
+  async isSupported(): Promise<{ supported: boolean; platform: string }> {
+    return { supported: false, platform: Capacitor.getPlatform() };
+  }
+
+  async startActivity(): Promise<{ started: boolean; activityId: string | null }> {
+    return { started: false, activityId: null };
+  }
+
+  async updateActivity(): Promise<{ updated: boolean }> {
+    return { updated: false };
+  }
+
+  async endActivity(): Promise<{ ended: boolean }> {
+    return { ended: false };
+  }
+}
+
+class NaviVoteLaneCaptureWeb implements NaviVoteLaneCapturePlugin {
+  async getCapabilities(): Promise<{
+    platform: string;
+    accessibilityCapture: boolean;
+    replayKitAppGroup: boolean;
+  }> {
+    return {
+      platform: Capacitor.getPlatform(),
+      accessibilityCapture: false,
+      replayKitAppGroup: false,
+    };
+  }
+
+  async startListening(): Promise<{ listening: boolean }> {
+    return { listening: false };
+  }
+
+  async stopListening(): Promise<{ listening: boolean }> {
+    return { listening: false };
+  }
+
+  async openAccessibilitySettings(): Promise<{ opened: boolean }> {
+    return { opened: false };
+  }
+
+  async readLatestIosObservation(): Promise<{ payloadJson: string | null }> {
+    return { payloadJson: null };
+  }
+
+  async addListener(): Promise<PluginListenerHandle> {
+    return {
+      remove: async () => {},
+    };
+  }
+}
+
+export const NaviVoteLiveActivity = registerPlugin<NaviVoteLiveActivityPlugin>(
+  'NaviVoteLiveActivity',
+  {
+    web: () => new NaviVoteLiveActivityWeb(),
+  },
+);
+
+export const NaviVoteLaneCapture = registerPlugin<NaviVoteLaneCapturePlugin>(
+  'NaviVoteLaneCapture',
+  {
+    web: () => new NaviVoteLaneCaptureWeb(),
+  },
+);
+
+function formatDistCompact(meters: number): string {
+  if (!Number.isFinite(meters) || meters <= 0) return '0m';
+  if (meters >= 1000) return `${(meters / 1000).toFixed(1)}km`;
+  return `${Math.round(meters)}m`;
+}
+
+function formatMinCompact(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '1분 미만';
+  const totalMin = Math.max(1, Math.round(seconds / 60));
+  if (totalMin < 60) return `${totalMin}분`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m === 0 ? `${h}시간` : `${h}시간 ${m}분`;
+}
+
+function formatClockCompact(nowMs: number, remainingSec: number): string {
+  const eta = new Date(nowMs + Math.max(0, remainingSec) * 1000);
+  const h24 = eta.getHours();
+  const min = String(eta.getMinutes()).padStart(2, '0');
+  const period = h24 < 12 ? '오전' : '오후';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${period} ${h12}:${min}`;
+}
+
+export function buildLiveActivityState(params: {
+  vote: NextTurnVote;
+  routes: NormalizedRoute[];
+  remainingDistanceM: number;
+  remainingDurationSec: number;
+  progressRatio: number;
+  nowMs?: number;
+}): LiveActivityStatePayload {
+  const { vote, routes, remainingDistanceM, remainingDurationSec, progressRatio } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const activeCount = vote.providerVotes.length;
+
+  let statusLabel = '다수결';
+  if (vote.status === 'UNANIMOUS') {
+    statusLabel = `${activeCount}/${activeCount} 만장일치`;
+  } else if (vote.status === 'MAJORITY') {
+    statusLabel = `${vote.agreeingProviders.length}/${activeCount} 다수결`;
+  } else if (vote.status === 'TIE_3WAY' || vote.status === 'TIE_2WAY') {
+    statusLabel = '동률 · 안전우선';
+  } else if (vote.status === 'SINGLE_PROVIDER') {
+    statusLabel = '1사 단독';
+  }
+
+  const summarize = (provider: ProviderId): string => {
+    const pv = vote.providerVotes.find((v) => v.provider === provider);
+    if (pv) return `${maneuverToKo(pv.maneuver)} ${formatDistCompact(pv.distanceToTurnM)}`;
+    const route = routes.find((r) => r.provider === provider);
+    if (route) return formatMinCompact(route.summary.totalDurationSec);
+    return '미연결';
+  };
+
+  const secondaryHint = vote.secondaryTurn
+    ? `다음 ${maneuverToKo(vote.secondaryTurn.maneuver)} ${formatDistCompact(vote.secondaryTurn.totalDistanceAheadM)}`
+    : '';
+
+  return {
+    statusLabel,
+    primaryManeuver: maneuverToKo(vote.maneuver),
+    primaryDistanceText: formatDistCompact(vote.distanceToTurnM),
+    primaryRoadName: vote.roadName || '진행 방향',
+    secondaryHint,
+    arrivalClockKo: formatClockCompact(nowMs, remainingDurationSec),
+    remainingDistanceText: formatDistCompact(remainingDistanceM),
+    remainingMinutesText: formatMinCompact(remainingDurationSec),
+    progressRatio: Math.max(0, Math.min(1, progressRatio)),
+    tmapSummary: summarize('tmap'),
+    naverSummary: summarize('naver'),
+    kakaoSummary: summarize('kakao'),
+  };
+}
+
+export function parseLaneObservationJson(raw: string | null | undefined): ProviderLaneObservation | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ProviderLaneObservation>;
+    if (
+      (parsed.provider === 'tmap' || parsed.provider === 'naver' || parsed.provider === 'kakao') &&
+      Array.isArray(parsed.lanes) &&
+      parsed.lanes.length > 0
+    ) {
+      return {
+        provider: parsed.provider,
+        lanes: parsed.lanes,
+        observedAt: typeof parsed.observedAt === 'number' ? parsed.observedAt : Date.now(),
+        source: parsed.source ?? 'ANDROID_ACCESSIBILITY',
+        distanceM: typeof parsed.distanceM === 'number' ? parsed.distanceM : undefined,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

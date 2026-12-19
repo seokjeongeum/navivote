@@ -1,0 +1,867 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  bearingDeg,
+  computeCumulativeDistances,
+  computeSolarElevationDeg,
+  haversineDistanceM,
+  NavigationTracker,
+  normalizeKakaoRoute,
+  normalizeNaverRoute,
+  normalizeTmapRoute,
+  resolveAutoDayNight,
+  signedAngleDiffDeg,
+  snapPointToPolyline,
+  voteLaneGuidance,
+  voteNextTurn,
+  type LatLng,
+  type NormalizedRoute,
+  type ProviderLaneObservation,
+} from '../src/index';
+
+/** Moves a lat/lng point by northMeters and eastMeters (local flat approximation for test fixtures). */
+function offsetPoint(origin: LatLng, northM: number, eastM: number): LatLng {
+  const latDeg = northM / 111_320;
+  const lngDeg = eastM / (111_320 * Math.cos((origin.lat * Math.PI) / 180));
+  return {
+    lat: Number((origin.lat + latDeg).toFixed(7)),
+    lng: Number((origin.lng + lngDeg).toFixed(7)),
+  };
+}
+
+const ORIGIN: LatLng = { lat: 37.4979, lng: 127.0276 }; // 강남역 부근
+
+function buildStraightThenTurnRoute(
+  provider: 'tmap' | 'naver' | 'kakao',
+  turnDirection: 'RIGHT' | 'LEFT' | 'STRAIGHT',
+  totalDurationSec: number,
+  extraStraightGuide = false,
+): NormalizedRoute {
+  const p0 = ORIGIN;
+  const p1 = offsetPoint(ORIGIN, 200, 0);
+  const p2 = offsetPoint(ORIGIN, 400, 0); // decision junction at +400m north
+  let p3: LatLng;
+  let p4: LatLng;
+  if (turnDirection === 'RIGHT') {
+    p3 = offsetPoint(ORIGIN, 400, 150);
+    p4 = offsetPoint(ORIGIN, 400, 400);
+  } else if (turnDirection === 'LEFT') {
+    p3 = offsetPoint(ORIGIN, 400, -150);
+    p4 = offsetPoint(ORIGIN, 400, -400);
+  } else {
+    p3 = offsetPoint(ORIGIN, 600, 0);
+    p4 = offsetPoint(ORIGIN, 850, 0);
+  }
+
+  const polyline = [p0, p1, p2, p3, p4];
+  const cum = computeCumulativeDistances(polyline);
+  const steps = [];
+  if (extraStraightGuide) {
+    steps.push({
+      index: 0,
+      point: p1,
+      cumulativeDistanceM: Math.round(cum[1]),
+      stepDistanceM: 200,
+      stepDurationSec: 20,
+      maneuver: 'STRAIGHT' as const,
+      rawTypeCode: 11,
+      roadName: '강남대로',
+      instruction: '강남대로 직진',
+    });
+  }
+  if (turnDirection !== 'STRAIGHT') {
+    steps.push({
+      index: 1,
+      point: p2,
+      cumulativeDistanceM: Math.round(cum[2]),
+      stepDistanceM: 400,
+      stepDurationSec: 45,
+      maneuver: turnDirection,
+      rawTypeCode: turnDirection === 'RIGHT' ? 13 : 12,
+      roadName: '테헤란로',
+      instruction: turnDirection === 'RIGHT' ? '테헤란로 방면 우회전' : '서초대로 방면 좌회전',
+    });
+  }
+  steps.push({
+    index: 2,
+    point: p4,
+    cumulativeDistanceM: Math.round(cum[4]),
+    stepDistanceM: 400,
+    stepDurationSec: 45,
+    maneuver: 'DESTINATION' as const,
+    rawTypeCode: 201,
+    roadName: '목적지',
+    instruction: '목적지 도착',
+  });
+
+  return {
+    provider,
+    preference: 'RECOMMENDED',
+    fetchedAt: 1_000_000,
+    summary: {
+      totalDistanceM: Math.round(cum[cum.length - 1]),
+      totalDurationSec,
+      tollFareKrw: 0,
+    },
+    polyline,
+    cumulativeDistancesM: cum,
+    steps,
+  };
+}
+
+describe('geometry helpers', () => {
+  it('computes accurate north/east distances, bearings, and signed angles', () => {
+    const north = offsetPoint(ORIGIN, 500, 0);
+    const dist = haversineDistanceM(ORIGIN, north);
+    assert.ok(Math.abs(dist - 500) < 2, `Expected ~500m, got ${dist}`);
+
+    const bNorth = bearingDeg(ORIGIN, north);
+    assert.ok(bNorth < 1 || bNorth > 359, `Expected north bearing ~0, got ${bNorth}`);
+
+    const rightDelta = signedAngleDiffDeg(0, 90);
+    assert.equal(Math.round(rightDelta), 90);
+
+    const leftDelta = signedAngleDiffDeg(10, 280);
+    assert.equal(Math.round(leftDelta), -90);
+  });
+
+  it('snaps GPS point onto polyline and computes lateral offset', () => {
+    const line = [ORIGIN, offsetPoint(ORIGIN, 400, 0), offsetPoint(ORIGIN, 400, 400)];
+    const cum = computeCumulativeDistances(line);
+    const probe = offsetPoint(ORIGIN, 200, 15); // 15m east of stem
+    const snap = snapPointToPolyline(probe, line, cum, 120);
+    assert.ok(Math.abs(snap.lateralDistanceM - 15) < 1.5);
+    assert.ok(Math.abs(snap.progressAlongRouteM - 200) < 2);
+  });
+});
+
+describe('provider normalizers', () => {
+  it('normalizes TMAP GeoJSON FeatureCollection', () => {
+    const p0 = ORIGIN;
+    const p1 = offsetPoint(ORIGIN, 300, 0);
+    const p2 = offsetPoint(ORIGIN, 300, 200);
+    const raw = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [p0.lng, p0.lat] },
+          properties: { totalDistance: 500, totalTime: 65, totalFare: 1200, turnType: 200, pointType: 'SP' },
+        },
+        {
+          type: 'Feature',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [p0.lng, p0.lat],
+              [p1.lng, p1.lat],
+            ],
+          },
+          properties: { name: '강남대로', distance: 300, time: 40 },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [p1.lng, p1.lat] },
+          properties: { turnType: 13, pointType: 'GP', description: '테헤란로 우회전', roadName: '테헤란로', distance: 300, time: 40 },
+        },
+        {
+          type: 'Feature',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [p1.lng, p1.lat],
+              [p2.lng, p2.lat],
+            ],
+          },
+          properties: { name: '테헤란로', distance: 200, time: 25 },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [p2.lng, p2.lat] },
+          properties: { turnType: 201, pointType: 'EP', description: '도착', distance: 200, time: 25 },
+        },
+      ],
+    };
+
+    const norm = normalizeTmapRoute(raw, 'RECOMMENDED', 100);
+    assert.equal(norm.provider, 'tmap');
+    assert.equal(norm.summary.totalDistanceM, 500);
+    assert.equal(norm.summary.totalDurationSec, 65);
+    assert.equal(norm.summary.tollFareKrw, 1200);
+    assert.equal(norm.polyline.length, 3);
+    assert.equal(norm.steps[0].maneuver, 'RIGHT');
+    assert.equal(norm.steps[1].maneuver, 'DESTINATION');
+  });
+
+  it('normalizes Naver Directions 5 and converts ms duration to seconds', () => {
+    const p0 = ORIGIN;
+    const p1 = offsetPoint(ORIGIN, 250, 0);
+    const p2 = offsetPoint(ORIGIN, 250, -250);
+    const raw = {
+      code: 0,
+      route: {
+        traoptimal: [
+          {
+            summary: { distance: 500, duration: 92_000, tollFare: 900 },
+            path: [
+              [p0.lng, p0.lat],
+              [p1.lng, p1.lat],
+              [p2.lng, p2.lat],
+            ],
+            section: [{ pointIndex: 1, pointCount: 1, name: '서초대로' }],
+            guide: [
+              { pointIndex: 1, distance: 250, duration: 45_000, instructions: '서초대로 좌회전', type: 2 },
+              { pointIndex: 2, distance: 250, duration: 47_000, instructions: '목적지 도착', type: 88 },
+            ],
+          },
+        ],
+      },
+    };
+
+    const norm = normalizeNaverRoute(raw, 'RECOMMENDED', 200);
+    assert.equal(norm.provider, 'naver');
+    assert.equal(norm.summary.totalDurationSec, 92);
+    assert.equal(norm.summary.tollFareKrw, 900);
+    assert.equal(norm.steps[0].maneuver, 'LEFT');
+    assert.equal(norm.steps[0].roadName, '서초대로');
+    assert.equal(norm.steps[1].maneuver, 'DESTINATION');
+  });
+
+  it('normalizes Kakao Mobility Directions and unpacks flat vertexes', () => {
+    const p0 = ORIGIN;
+    const p1 = offsetPoint(ORIGIN, 300, 0);
+    const p2 = offsetPoint(ORIGIN, 300, 200);
+    const raw = {
+      routes: [
+        {
+          summary: { distance: 500, duration: 75, fare: { toll: 0, taxi: 5400 } },
+          sections: [
+            {
+              roads: [
+                { name: '강남대로', vertexes: [p0.lng, p0.lat, p1.lng, p1.lat] },
+                { name: '테헤란로', vertexes: [p1.lng, p1.lat, p2.lng, p2.lat] },
+              ],
+              guides: [
+                { name: '출발', x: p0.lng, y: p0.lat, distance: 0, duration: 0, type: 100, guidance: '출발' },
+                { name: '테헤란로', x: p1.lng, y: p1.lat, distance: 300, duration: 45, type: 2, guidance: '우회전', road_index: 1 },
+                { name: '도착', x: p2.lng, y: p2.lat, distance: 200, duration: 30, type: 101, guidance: '목적지' },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const norm = normalizeKakaoRoute(raw, 'FASTEST', 300);
+    assert.equal(norm.provider, 'kakao');
+    assert.equal(norm.summary.totalDurationSec, 75);
+    assert.equal(norm.polyline.length, 3);
+    assert.equal(norm.steps[0].maneuver, 'RIGHT');
+    assert.equal(norm.steps[0].roadName, '테헤란로');
+    assert.equal(norm.steps[0].index, 0);
+    assert.equal(norm.steps[1].maneuver, 'DESTINATION');
+    assert.equal(norm.steps[1].index, 1);
+  });
+
+  it('maps Naver guide pointIndex accurately when duplicate consecutive path points are dropped', () => {
+    const p0 = ORIGIN;
+    const p1 = offsetPoint(ORIGIN, 300, 0);
+    const p2 = offsetPoint(ORIGIN, 300, 200);
+    const raw = {
+      route: {
+        trafast: [
+          {
+            summary: { distance: 500, duration: 60_000, tollFare: 0 },
+            path: [
+              [p0.lng, p0.lat],
+              [p0.lng, p0.lat], // duplicate dropped by appendDedupedVertex
+              [p1.lng, p1.lat],
+              [p2.lng, p2.lat],
+            ],
+            section: [{ pointIndex: 2, pointCount: 1, name: '테헤란로' }],
+            guide: [
+              { pointIndex: 2, distance: 300, duration: 30_000, instructions: '테헤란로 우회전', type: 3 },
+              { pointIndex: 3, distance: 200, duration: 30_000, instructions: '목적지 도착', type: 88 },
+            ],
+          },
+        ],
+      },
+    };
+
+    const norm = normalizeNaverRoute(raw, 'FASTEST', 500, 'trafast');
+    assert.equal(norm.polyline.length, 3);
+    assert.ok(
+      Math.abs(norm.steps[0].cumulativeDistanceM - 300) < 3,
+      `Expected ~300m, got ${norm.steps[0].cumulativeDistanceM}`,
+    );
+    assert.ok(
+      Math.abs(norm.steps[1].cumulativeDistanceM - 500) < 4,
+      `Expected ~500m, got ${norm.steps[1].cumulativeDistanceM}`,
+    );
+  });
+});
+
+describe('voteNextTurn consensus engine', () => {
+  it('reaches UNANIMOUS agreement even when TMAP emits an extra straight hint', () => {
+    const tmap = buildStraightThenTurnRoute('tmap', 'RIGHT', 300, true);
+    const naver = buildStraightThenTurnRoute('naver', 'RIGHT', 310, false);
+    const kakao = buildStraightThenTurnRoute('kakao', 'RIGHT', 305, false);
+
+    const vote = voteNextTurn({ routes: [tmap, naver, kakao] });
+    assert.equal(vote.status, 'UNANIMOUS');
+    assert.equal(vote.maneuver, 'RIGHT');
+    assert.equal(vote.agreeingProviders.length, 3);
+    assert.equal(vote.dissentingProviders.length, 0);
+  });
+
+  it('selects 2-1 MAJORITY when two turn right and one continues straight', () => {
+    const tmap = buildStraightThenTurnRoute('tmap', 'RIGHT', 320);
+    const naver = buildStraightThenTurnRoute('naver', 'RIGHT', 315);
+    const kakao = buildStraightThenTurnRoute('kakao', 'STRAIGHT', 290); // faster ETA, but outvoted 2-1
+
+    const vote = voteNextTurn({ routes: [tmap, naver, kakao] });
+    assert.equal(vote.status, 'MAJORITY');
+    assert.equal(vote.maneuver, 'RIGHT');
+    assert.deepEqual(vote.agreeingProviders.sort(), ['naver', 'tmap']);
+    assert.deepEqual(vote.dissentingProviders, ['kakao']);
+    const kakaoOption = vote.providerVotes.find((v) => v.provider === 'kakao');
+    assert.ok(kakaoOption && typeof kakaoOption.etaDeltaFromWinnerSec === 'number');
+    assert.ok(
+      kakaoOption.etaDeltaFromWinnerSec < 0,
+      `Expected faster dissenting ETA delta < 0, got ${kakaoOption.etaDeltaFromWinnerSec}`,
+    );
+  });
+
+  it('prevents false clustering on parallel highway exit ramps with different road names', () => {
+    const makeParallelRamp = (
+      provider: 'tmap' | 'naver' | 'kakao',
+      maneuver: 'STRAIGHT' | 'HIGHWAY_EXIT',
+      roadName: string,
+      eastOffsetM: number,
+    ): NormalizedRoute => {
+      const p0 = ORIGIN;
+      const p1 = offsetPoint(ORIGIN, 200, 0);
+      const p2 = offsetPoint(ORIGIN, 200, eastOffsetM);
+      const p3 = offsetPoint(ORIGIN, 500, eastOffsetM);
+      const polyline = [p0, p1, p2, p3];
+      const cum = computeCumulativeDistances(polyline);
+      return {
+        provider,
+        preference: 'RECOMMENDED',
+        fetchedAt: 1_000,
+        summary: { totalDistanceM: Math.round(cum[3]), totalDurationSec: 120, tollFareKrw: 0 },
+        polyline,
+        cumulativeDistancesM: cum,
+        steps: [
+          {
+            index: 0,
+            point: p1,
+            cumulativeDistanceM: Math.round(cum[1]),
+            stepDistanceM: 200,
+            stepDurationSec: 30,
+            maneuver,
+            rawTypeCode: maneuver === 'HIGHWAY_EXIT' ? 104 : 11,
+            roadName,
+            instruction: `${roadName} ${maneuver}`,
+          },
+          {
+            index: 1,
+            point: p3,
+            cumulativeDistanceM: Math.round(cum[3]),
+            stepDistanceM: 300,
+            stepDurationSec: 90,
+            maneuver: 'DESTINATION',
+            rawTypeCode: 201,
+            roadName: '목적지',
+            instruction: '도착',
+          },
+        ],
+      };
+    };
+
+    const tmapMain = makeParallelRamp('tmap', 'STRAIGHT', '올림픽대로', 0);
+    const naverExit = makeParallelRamp('naver', 'HIGHWAY_EXIT', '양재IC진출로', 20);
+    const kakaoMain = makeParallelRamp('kakao', 'STRAIGHT', '올림픽대로', 0);
+
+    const splitVote = voteNextTurn({ routes: [tmapMain, naverExit, kakaoMain] });
+    assert.equal(splitVote.status, 'MAJORITY');
+    assert.deepEqual(splitVote.agreeingProviders.sort(), ['kakao', 'tmap']);
+    assert.deepEqual(splitVote.dissentingProviders, ['naver']);
+
+    // Same road name on parallel exit allows agreement
+    const naverSameRoad = makeParallelRamp('naver', 'HIGHWAY_EXIT', '올림픽대로', 20);
+    const mergedVote = voteNextTurn({ routes: [tmapMain, naverSameRoad, kakaoMain] });
+    assert.equal(mergedVote.status, 'UNANIMOUS');
+    assert.equal(mergedVote.maneuver, 'HIGHWAY_EXIT'); // explicit non-straight representative preferred
+  });
+
+  it('resolves 1-1-1 TIE using continuity bias, IGNORE_EARLIEST_TURN, and configured tie-breaker', () => {
+    const tmap = buildStraightThenTurnRoute('tmap', 'RIGHT', 350);
+    const naver = buildStraightThenTurnRoute('naver', 'LEFT', 310); // fastest ETA
+    const kakao = buildStraightThenTurnRoute('kakao', 'STRAIGHT', 330);
+
+    // Continuity keeps tmap when previousWinner was tmap and ETA diff (40s) <= 120s
+    const tieWithContinuity = voteNextTurn({
+      routes: [tmap, naver, kakao],
+      previousWinner: 'tmap',
+      tieBreakerPolicy: 'FASTEST_ETA',
+    });
+    assert.equal(tieWithContinuity.status, 'TIE_3WAY');
+    assert.equal(tieWithContinuity.winningProvider, 'tmap');
+    assert.equal(tieWithContinuity.tieBreakReason, 'CONTINUITY_HYSTERESIS');
+
+    // Without continuity, 1-1-1 with a STRAIGHT option applies IGNORE_EARLIEST_TURN (skip turning -> kakao STRAIGHT)
+    const tieIgnoreEarliest = voteNextTurn({
+      routes: [tmap, naver, kakao],
+      previousWinner: null,
+      tieBreakerPolicy: 'FASTEST_ETA',
+    });
+    assert.equal(tieIgnoreEarliest.status, 'TIE_3WAY');
+    assert.equal(tieIgnoreEarliest.winningProvider, 'kakao');
+    assert.equal(tieIgnoreEarliest.tieBreakReason, 'IGNORE_EARLIEST_TURN');
+    assert.ok(tieIgnoreEarliest.skippedEarliestProvider);
+
+    // When all 3 turn at the same junction with no STRAIGHT option (RIGHT / LEFT / UTURN),
+    // FASTEST_ETA and PROVIDER_PRIORITY resolve the tie directly
+    const makeUturnRoute = (dur: number): NormalizedRoute => {
+      const p0 = ORIGIN;
+      const p1 = offsetPoint(ORIGIN, 200, 0);
+      const p2 = offsetPoint(ORIGIN, 400, 0);
+      const p3 = offsetPoint(ORIGIN, 250, -30);
+      const p4 = offsetPoint(ORIGIN, 50, -30);
+      const polyline = [p0, p1, p2, p3, p4];
+      const cum = computeCumulativeDistances(polyline);
+      return {
+        provider: 'kakao',
+        preference: 'RECOMMENDED',
+        fetchedAt: 1_000_000,
+        summary: { totalDistanceM: Math.round(cum[4]), totalDurationSec: dur, tollFareKrw: 0 },
+        polyline,
+        cumulativeDistancesM: cum,
+        steps: [
+          {
+            index: 0,
+            point: p2,
+            cumulativeDistanceM: Math.round(cum[2]),
+            stepDistanceM: 400,
+            stepDurationSec: 45,
+            maneuver: 'UTURN',
+            rawTypeCode: 3,
+            roadName: '강남대로',
+            instruction: '유턴',
+          },
+          {
+            index: 1,
+            point: p4,
+            cumulativeDistanceM: Math.round(cum[4]),
+            stepDistanceM: 350,
+            stepDurationSec: 40,
+            maneuver: 'DESTINATION',
+            rawTypeCode: 101,
+            roadName: '목적지',
+            instruction: '도착',
+          },
+        ],
+      };
+    };
+
+    const kakaoUturn = makeUturnRoute(330);
+    const tieFastest = voteNextTurn({
+      routes: [tmap, naver, kakaoUturn],
+      previousWinner: null,
+      tieBreakerPolicy: 'FASTEST_ETA',
+    });
+    assert.equal(tieFastest.winningProvider, 'naver');
+    assert.equal(tieFastest.tieBreakReason, 'FASTEST_ETA');
+
+    const tiePriority = voteNextTurn({
+      routes: [tmap, naver, kakaoUturn],
+      previousWinner: null,
+      tieBreakerPolicy: 'PROVIDER_PRIORITY',
+      priorityOrder: ['kakao', 'tmap', 'naver'],
+    });
+    assert.equal(tiePriority.winningProvider, 'kakao');
+    assert.equal(tiePriority.tieBreakReason, 'PROVIDER_PRIORITY');
+  });
+
+  it('clusters staggered 100m/200m/300m turns as 2-1 STRAIGHT past 100m so TMAP re-routes', () => {
+    const makeStaggeredLeft = (
+      provider: 'tmap' | 'naver' | 'kakao',
+      turnAtM: number,
+      durSec: number,
+    ): NormalizedRoute => {
+      const p0 = ORIGIN;
+      const pTurn = offsetPoint(ORIGIN, turnAtM, 0);
+      const pWest1 = offsetPoint(ORIGIN, turnAtM, -120);
+      const pWest2 = offsetPoint(ORIGIN, turnAtM, -320);
+      const polyline = [p0, pTurn, pWest1, pWest2];
+      const cum = computeCumulativeDistances(polyline);
+      return {
+        provider,
+        preference: 'RECOMMENDED',
+        fetchedAt: 1_000,
+        summary: { totalDistanceM: Math.round(cum[3]), totalDurationSec: durSec, tollFareKrw: 0 },
+        polyline,
+        cumulativeDistancesM: cum,
+        steps: [
+          {
+            index: 0,
+            point: pTurn,
+            cumulativeDistanceM: Math.round(cum[1]),
+            stepDistanceM: turnAtM,
+            stepDurationSec: 20,
+            maneuver: 'LEFT',
+            rawTypeCode: 12,
+            roadName: `좌회전도로_${turnAtM}`,
+            instruction: `${turnAtM}m 앞 좌회전`,
+          },
+          {
+            index: 1,
+            point: pWest2,
+            cumulativeDistanceM: Math.round(cum[3]),
+            stepDistanceM: 320,
+            stepDurationSec: 40,
+            maneuver: 'DESTINATION',
+            rawTypeCode: 201,
+            roadName: '목적지',
+            instruction: '도착',
+          },
+        ],
+      };
+    };
+
+    const tmap100 = makeStaggeredLeft('tmap', 100, 300);
+    const naver200 = makeStaggeredLeft('naver', 200, 310);
+    const kakao300 = makeStaggeredLeft('kakao', 300, 320);
+
+    const vote = voteNextTurn({ routes: [tmap100, naver200, kakao300] });
+    assert.equal(vote.status, 'MAJORITY');
+    assert.equal(vote.bucket, 'STRAIGHT');
+    assert.deepEqual(vote.agreeingProviders.sort(), ['kakao', 'naver']);
+    assert.deepEqual(vote.dissentingProviders, ['tmap']);
+
+    // Clearing the skipped 100m turn emits SKIPPED_EARLIEST_TURN immediately (bypasses 8s cooldown)
+    const tracker = new NavigationTracker({ autoRequeryCooldownMs: 8_000 });
+    tracker.setRoutes([tmap100, naver200, kakao300], [], 10_000);
+    tracker.onGpsTick(offsetPoint(ORIGIN, 90, 0), 11_000);
+    const cleared = tracker.onGpsTick(offsetPoint(ORIGIN, 155, 0), 13_000); // only 3s elapsed
+    assert.equal(cleared.trigger, 'SKIPPED_EARLIEST_TURN');
+  });
+
+  it('filters straight-through tunnel/underpass noise (청계산 지하차도) and computes secondaryTurn', () => {
+    const p0 = ORIGIN;
+    const pTunnel = offsetPoint(ORIGIN, 45, 0);
+    const pLeft = offsetPoint(ORIGIN, 444, 0);
+    const pSecond = offsetPoint(ORIGIN, 444, -220);
+    const pEnd = offsetPoint(ORIGIN, 680, -220);
+    const polyline = [p0, pTunnel, pLeft, pSecond, pEnd];
+    const cum = computeCumulativeDistances(polyline);
+
+    const baseRoute = (provider: 'tmap' | 'naver' | 'kakao', withTunnelStep: boolean): NormalizedRoute => ({
+      provider,
+      preference: 'RECOMMENDED',
+      fetchedAt: 1_000,
+      summary: { totalDistanceM: Math.round(cum[4]), totalDurationSec: 400, tollFareKrw: 0 },
+      polyline,
+      cumulativeDistancesM: cum,
+      steps: [
+        ...(withTunnelStep
+          ? [
+              {
+                index: 0,
+                point: pTunnel,
+                cumulativeDistanceM: Math.round(cum[1]),
+                stepDistanceM: 45,
+                stepDurationSec: 5,
+                maneuver: 'OTHER' as const,
+                rawTypeCode: 30,
+                roadName: '청계산 지하차도',
+                instruction: '청계산 지하차도 진입',
+              },
+            ]
+          : []),
+        {
+          index: 1,
+          point: pLeft,
+          cumulativeDistanceM: Math.round(cum[2]),
+          stepDistanceM: 444,
+          stepDurationSec: 60,
+          maneuver: 'LEFT',
+          rawTypeCode: 12,
+          roadName: '양재대로',
+          instruction: '양재대로 방면 좌회전',
+        },
+        {
+          index: 2,
+          point: pSecond,
+          cumulativeDistanceM: Math.round(cum[3]),
+          stepDistanceM: 220,
+          stepDurationSec: 35,
+          maneuver: 'RIGHT',
+          rawTypeCode: 13,
+          roadName: '동작대로',
+          instruction: '동작대로 방면 우회전',
+        },
+        {
+          index: 3,
+          point: pEnd,
+          cumulativeDistanceM: Math.round(cum[4]),
+          stepDistanceM: 236,
+          stepDurationSec: 40,
+          maneuver: 'DESTINATION',
+          rawTypeCode: 201,
+          roadName: '노팅힐 라운지 방배점',
+          instruction: '도착',
+        },
+      ],
+    });
+
+    const vote = voteNextTurn({
+      routes: [baseRoute('tmap', false), baseRoute('naver', false), baseRoute('kakao', true)],
+    });
+    assert.equal(vote.status, 'UNANIMOUS');
+    assert.equal(vote.maneuver, 'LEFT');
+    assert.ok(Math.abs(vote.distanceToTurnM - 444) < 10);
+    assert.equal(vote.tunnelContext, '청계산 지하차도 통과');
+    assert.ok(vote.secondaryTurn);
+    assert.equal(vote.secondaryTurn.maneuver, 'RIGHT');
+    assert.equal(vote.secondaryTurn.roadName, '동작대로');
+  });
+
+  it('handles 1-provider outage (TIE_2WAY) and single provider fallback', () => {
+    const tmap = buildStraightThenTurnRoute('tmap', 'RIGHT', 300);
+    const naver = buildStraightThenTurnRoute('naver', 'LEFT', 280);
+
+    const vote2 = voteNextTurn({ routes: [tmap, naver] });
+    assert.equal(vote2.status, 'TIE_2WAY');
+    assert.deepEqual(vote2.offlineProviders, ['kakao']);
+    assert.equal(vote2.winningProvider, 'naver');
+
+    const vote1 = voteNextTurn({ routes: [tmap] });
+    assert.equal(vote1.status, 'SINGLE_PROVIDER');
+    assert.equal(vote1.winningProvider, 'tmap');
+    assert.deepEqual(vote1.offlineProviders.sort(), ['kakao', 'naver']);
+  });
+
+  it('reports 2/2 agreement when TMAP and Kakao agree with Naver offline', () => {
+    const tmap = buildStraightThenTurnRoute('tmap', 'RIGHT', 300);
+    const kakao = buildStraightThenTurnRoute('kakao', 'RIGHT', 295);
+
+    const vote = voteNextTurn({ routes: [tmap, kakao] });
+    assert.equal(vote.status, 'MAJORITY');
+    assert.deepEqual(vote.agreeingProviders.sort(), ['kakao', 'tmap']);
+    assert.deepEqual(vote.offlineProviders, ['naver']);
+    assert.ok(vote.summaryKo.includes('(2/2)'), `Expected (2/2) in summaryKo, got ${vote.summaryKo}`);
+  });
+});
+
+describe('NavigationTracker 1 Hz state machine', () => {
+  it('suppresses single off-route glitch and triggers OFF_ROUTE on 2 consecutive deviations', () => {
+    const tracker = new NavigationTracker();
+    const routes = [
+      buildStraightThenTurnRoute('tmap', 'RIGHT', 300),
+      buildStraightThenTurnRoute('naver', 'RIGHT', 305),
+      buildStraightThenTurnRoute('kakao', 'RIGHT', 310),
+    ];
+    tracker.setRoutes(routes, [], 1_000);
+
+    // Tick 1: on-route
+    const t1 = tracker.onGpsTick(offsetPoint(ORIGIN, 100, 0), 2_000);
+    assert.equal(t1.trigger, 'NONE');
+
+    // Tick 2: single 70m lateral jump (GPS glitch) -> should NOT trigger yet
+    const t2 = tracker.onGpsTick(offsetPoint(ORIGIN, 150, 70), 3_000);
+    assert.equal(t2.trigger, 'NONE');
+
+    // Tick 3: second consecutive >45m off-route -> triggers OFF_ROUTE
+    const t3 = tracker.onGpsTick(offsetPoint(ORIGIN, 160, 75), 4_000);
+    assert.equal(t3.trigger, 'OFF_ROUTE');
+  });
+
+  it('triggers TURN_COMPLETED after approaching and clearing decision point, and PERIODIC_REFRESH after 75s', () => {
+    const tracker = new NavigationTracker();
+    const routes = [
+      buildStraightThenTurnRoute('tmap', 'RIGHT', 300),
+      buildStraightThenTurnRoute('naver', 'RIGHT', 305),
+      buildStraightThenTurnRoute('kakao', 'RIGHT', 310),
+    ];
+    tracker.setRoutes(routes, [], 10_000);
+
+    // Approach within 35m of the +400m junction
+    const approach = tracker.onGpsTick(offsetPoint(ORIGIN, 385, 0), 20_000);
+    assert.equal(approach.trigger, 'NONE');
+
+    // Clear past the junction (>45m away onto eastbound road)
+    const cleared = tracker.onGpsTick(offsetPoint(ORIGIN, 400, 65), 25_000);
+    assert.equal(cleared.trigger, 'TURN_COMPLETED');
+
+    // Periodic refresh check at +75s
+    const periodic = tracker.onGpsTick(offsetPoint(ORIGIN, 400, 120), 85_000);
+    assert.equal(periodic.trigger, 'PERIODIC_REFRESH');
+  });
+
+  it('triggers OFF_ROUTE when leaving winning corridor even while following a dissenting provider', () => {
+    const tracker = new NavigationTracker();
+    const tmap = buildStraightThenTurnRoute('tmap', 'RIGHT', 300);
+    const naver = buildStraightThenTurnRoute('naver', 'RIGHT', 305);
+    const kakao = buildStraightThenTurnRoute('kakao', 'LEFT', 280); // dissenter goes west
+    tracker.setRoutes([tmap, naver, kakao], [], 1_000);
+
+    // Move west along Kakao's dissenting route (>45m off winning TMAP/Naver corridor, 0m off Kakao)
+    const tick1 = tracker.onGpsTick(offsetPoint(ORIGIN, 400, -70), 2_000);
+    assert.equal(tick1.trigger, 'NONE');
+    const tick2 = tracker.onGpsTick(offsetPoint(ORIGIN, 400, -90), 3_000);
+    assert.equal(tick2.trigger, 'OFF_ROUTE');
+  });
+
+  it('queues TURN_COMPLETED during 8s auto cooldown and releases it once elapsed', () => {
+    const tracker = new NavigationTracker({ autoRequeryCooldownMs: 8_000 });
+    const routes = [
+      buildStraightThenTurnRoute('tmap', 'RIGHT', 300),
+      buildStraightThenTurnRoute('naver', 'RIGHT', 305),
+      buildStraightThenTurnRoute('kakao', 'RIGHT', 310),
+    ];
+    tracker.setRoutes(routes, [], 10_000);
+
+    // Approach junction at t=12s
+    tracker.onGpsTick(offsetPoint(ORIGIN, 390, 0), 12_000);
+    // Clear junction at t=14s (only 4s since fetch -> queued by 8s cooldown)
+    const deferred = tracker.onGpsTick(offsetPoint(ORIGIN, 400, 65), 14_000);
+    assert.equal(deferred.trigger, 'NONE');
+    assert.equal(deferred.autoRefreshCooldownRemainingMs, 4_000);
+
+    // At t=18s (8s since fetch -> released as TURN_COMPLETED)
+    const released = tracker.onGpsTick(offsetPoint(ORIGIN, 400, 95), 18_000);
+    assert.equal(released.trigger, 'TURN_COMPLETED');
+    assert.equal(released.autoRefreshCooldownRemainingMs, 0);
+  });
+
+  it('freezes OFF_ROUTE on weak tunnel GPS accuracy (>120m) and flags stale GPS (>=6s)', () => {
+    const tracker = new NavigationTracker();
+    const routes = [
+      buildStraightThenTurnRoute('tmap', 'RIGHT', 300),
+      buildStraightThenTurnRoute('naver', 'RIGHT', 305),
+      buildStraightThenTurnRoute('kakao', 'RIGHT', 310),
+    ];
+    tracker.setRoutes(routes, [], 1_000);
+
+    // 2 ticks >45m off-route BUT weak accuracy (180m in tunnel) -> must NOT trigger OFF_ROUTE
+    const w1 = tracker.onGpsTick(offsetPoint(ORIGIN, 120, 80), 2_000, 180);
+    assert.equal(w1.trigger, 'NONE');
+    assert.equal(w1.gpsHealth.isTunnelOrWeak, true);
+    const w2 = tracker.onGpsTick(offsetPoint(ORIGIN, 140, 85), 3_000, 160);
+    assert.equal(w2.trigger, 'NONE');
+    assert.equal(w2.gpsHealth.isTunnelOrWeak, true);
+
+    // Stale GPS check at +7s after last fix
+    const stale = tracker.getGpsHealth(10_000);
+    assert.equal(stale.isTunnelOrWeak, true);
+    assert.ok(stale.staleMs >= 6_000);
+  });
+});
+
+describe('voteLaneGuidance 3-provider lane voting (zero REST APIs)', () => {
+  it('votes 3/3 unanimous and 2/3 majority across on-device lane observations and aligns differing counts', () => {
+    const obs7 = (provider: 'tmap' | 'naver' | 'kakao', recIndices: number[]): ProviderLaneObservation => ({
+      provider,
+      observedAt: 1000,
+      distanceM: 444,
+      source: 'MOCK_FIXTURE',
+      lanes: [
+        { arrows: ['UTURN'], recommended: recIndices.includes(0) },
+        { arrows: ['LEFT'], recommended: recIndices.includes(1) },
+        { arrows: ['LEFT'], recommended: recIndices.includes(2) },
+        { arrows: ['LEFT'], recommended: recIndices.includes(3) },
+        { arrows: ['STRAIGHT'], recommended: recIndices.includes(4) },
+        { arrows: ['RIGHT'], recommended: recIndices.includes(5) },
+        { arrows: ['RIGHT'], recommended: recIndices.includes(6) },
+      ],
+    });
+
+    const unanimous = voteLaneGuidance([
+      obs7('tmap', [1, 2, 3]),
+      obs7('naver', [1, 2, 3]),
+      obs7('kakao', [1, 2, 3]),
+    ]);
+    assert.ok(unanimous);
+    assert.equal(unanimous.status, 'UNANIMOUS');
+    assert.deepEqual(
+      unanimous.lanes.filter((l) => l.recommended).map((l) => l.index),
+      [1, 2, 3],
+    );
+
+    // 2-1 majority: TMAP + Naver recommend lanes 1-3, Kakao recommends straight lane 4
+    const majority = voteLaneGuidance([
+      obs7('tmap', [1, 2, 3]),
+      obs7('naver', [1, 2, 3]),
+      obs7('kakao', [4]),
+    ]);
+    assert.ok(majority);
+    assert.equal(majority.status, 'MAJORITY');
+    assert.deepEqual(
+      majority.lanes.filter((l) => l.recommended).map((l) => l.index),
+      [1, 2, 3],
+    );
+    assert.equal(majority.lanes[4].recommended, false);
+
+    // Differing lane counts (6 vs 7 with leftmost bus lane) still align cleanly
+    const obs6Bus: ProviderLaneObservation = {
+      provider: 'naver',
+      observedAt: 1000,
+      distanceM: 140,
+      source: 'SCREENSHOT_CANVAS',
+      lanes: [
+        { arrows: ['BUS'], recommended: false, isBusOnly: true },
+        { arrows: ['UTURN'], recommended: false },
+        { arrows: ['LEFT'], recommended: false },
+        { arrows: ['STRAIGHT'], recommended: true },
+        { arrows: ['STRAIGHT'], recommended: true },
+        { arrows: ['STRAIGHT', 'RIGHT'], recommended: true },
+      ],
+    };
+    const obs7Bus: ProviderLaneObservation = {
+      provider: 'tmap',
+      observedAt: 1000,
+      distanceM: 140,
+      source: 'ANDROID_ACCESSIBILITY',
+      lanes: [
+        { arrows: ['BUS'], recommended: false, isBusOnly: true },
+        { arrows: ['UTURN'], recommended: false },
+        { arrows: ['LEFT'], recommended: false },
+        { arrows: ['STRAIGHT'], recommended: true },
+        { arrows: ['STRAIGHT'], recommended: true },
+        { arrows: ['STRAIGHT'], recommended: true },
+        { arrows: ['STRAIGHT', 'RIGHT'], recommended: true },
+      ],
+    };
+    const aligned = voteLaneGuidance([obs6Bus, obs7Bus]);
+    assert.ok(aligned);
+    assert.equal(aligned.lanes[0].isBusOnly, true);
+    assert.equal(aligned.lanes[0].recommended, false);
+    assert.ok(aligned.lanes.filter((l) => l.recommended).length >= 3);
+  });
+});
+
+describe('astronomical solar elevation auto day/night (zero hardcoded hours)', () => {
+  it('distinguishes winter 17:45 KST (night) from summer 19:00 KST (day) in Dongtan and applies tunnel dark override', () => {
+    const dongtanLat = 37.174961;
+    const dongtanLng = 127.133409;
+
+    const winterMidday = new Date('2026-12-19T03:30:00Z'); // 12:30 KST
+    assert.ok(computeSolarElevationDeg(dongtanLat, dongtanLng, winterMidday) > 20);
+    assert.equal(resolveAutoDayNight(dongtanLat, dongtanLng, winterMidday, false), 'day');
+
+    // Tunnel override forces night even at midday
+    assert.equal(resolveAutoDayNight(dongtanLat, dongtanLng, winterMidday, true), 'night');
+
+    // Dec 19 17:45 KST (08:45 UTC): sun has already set (~17:17 KST) -> night
+    const winterDusk = new Date('2026-12-19T08:45:00Z');
+    assert.ok(computeSolarElevationDeg(dongtanLat, dongtanLng, winterDusk) < -1);
+    assert.equal(resolveAutoDayNight(dongtanLat, dongtanLng, winterDusk, false), 'night');
+
+    // Jun 21 19:00 KST (10:00 UTC): still daylight before ~19:56 KST sunset -> day!
+    const summerEvening = new Date('2026-06-21T10:00:00Z');
+    assert.ok(computeSolarElevationDeg(dongtanLat, dongtanLng, summerEvening) > 4);
+    assert.equal(resolveAutoDayNight(dongtanLat, dongtanLng, summerEvening, false), 'day');
+  });
+});
