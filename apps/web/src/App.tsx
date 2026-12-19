@@ -1,9 +1,15 @@
-import type { LatLng, ProviderLaneObservation } from '@navivote/consensus';
+import type {
+  LatLng,
+  PlaceCandidate,
+  ProviderLaneObservation,
+  WaypointInput,
+} from '@navivote/consensus';
 import { History, Navigation, Search, Settings } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DiagnosticsScreen } from './screens/DiagnosticsScreen';
 import { DriveHudScreen } from './screens/DriveHudScreen';
 import { PreviewScreen } from './screens/PreviewScreen';
+import { SafetyDriveScreen } from './screens/SafetyDriveScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { VoteLogScreen } from './screens/VoteLogScreen';
@@ -11,6 +17,7 @@ import { fetchHealth, requestConsensus } from './services/apiClient';
 import { subscribeNativeLaneObservations } from './services/platform';
 import {
   appendVoteLog,
+  clearRecents,
   clearVoteLog,
   hasSavedSettings,
   loadFavorites,
@@ -18,11 +25,14 @@ import {
   loadSettings,
   loadVoteLog,
   pushRecent,
+  removeRecent,
+  saveFavorites,
   saveSettings,
 } from './services/storage';
 import type {
   AppSettings,
   DriveMode,
+  FavoritePlace,
   HealthResponse,
   RecentPlace,
   TabId,
@@ -33,7 +43,7 @@ import type {
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const modeLockedByUserRef = useRef<boolean>(hasSavedSettings());
-  const [favorites] = useState(() => loadFavorites());
+  const [favorites, setFavorites] = useState<FavoritePlace[]>(() => loadFavorites());
   const [recents, setRecents] = useState<RecentPlace[]>(() => loadRecents());
   const [voteLog, setVoteLog] = useState<VoteLogEntry[]>(() => loadVoteLog());
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -44,6 +54,10 @@ export function App() {
   const [tripPlan, setTripPlan] = useState<TripPlan | null>(null);
   const [capturedLaneObservations, setCapturedLaneObservations] = useState<ProviderLaneObservation[]>([]);
   const [activeDriveMode, setActiveDriveMode] = useState<DriveMode | null>(null);
+  const [safetyDrive, setSafetyDrive] = useState<{
+    mode: DriveMode;
+    initialLocation: LatLng;
+  } | null>(null);
   const [loadingRoute, setLoadingRoute] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
 
@@ -88,16 +102,23 @@ export function App() {
     });
   }, []);
 
+  const updateFavorites = useCallback((next: FavoritePlace[]) => {
+    setFavorites(next);
+    saveFavorites(next);
+  }, []);
+
   const handleSelectDestination = async (dest: {
     name: string;
     address: string;
     location: LatLng;
     origin?: LatLng;
     originName?: string;
+    waypoints?: WaypointInput[];
     scenarioId?: string;
   }) => {
     const origin = dest.origin ?? { lat: 37.49795, lng: 127.02763 };
     const originName = dest.originName ?? '강남역';
+    const waypoints = dest.waypoints ?? [];
     setLoadingRoute(true);
     setRouteError(null);
     try {
@@ -105,6 +126,7 @@ export function App() {
         apiBaseUrl: settings.apiBaseUrl,
         origin,
         destination: dest.location,
+        waypoints,
         preference: settings.preference,
         mode: settings.mode,
         scenarioId: dest.scenarioId,
@@ -125,9 +147,12 @@ export function App() {
         destinationName: dest.name,
         origin,
         destination: dest.location,
+        waypoints,
+        preference: settings.preference,
         scenarioId: dest.scenarioId,
         consensus,
       });
+      setSafetyDrive(null);
       setActiveDriveMode(null);
       setTab('drive');
     } catch (err) {
@@ -141,6 +166,17 @@ export function App() {
     }
   };
 
+  const handleSafetySelectDestination = (place: PlaceCandidate) => {
+    const start = safetyDrive?.initialLocation ?? { lat: 37.174961, lng: 127.133409 };
+    void handleSelectDestination({
+      name: place.name,
+      address: place.roadAddress || place.address,
+      location: place.location,
+      origin: start,
+      originName: '현재 위치',
+    });
+  };
+
   const handleRecordVote = useCallback((entry: VoteLogEntry) => {
     setVoteLog(appendVoteLog(entry));
   }, []);
@@ -150,12 +186,49 @@ export function App() {
     setTab('diagnostics');
   }, []);
 
+  const isTripDestFavorite = Boolean(
+    tripPlan &&
+      favorites.some(
+        (f) =>
+          f.name === tripPlan.destinationName ||
+          (Math.abs(f.location.lat - tripPlan.destination.lat) < 0.0005 &&
+            Math.abs(f.location.lng - tripPlan.destination.lng) < 0.0005),
+      ),
+  );
+
+  const handleSaveTripDestFavorite = () => {
+    if (!tripPlan || isTripDestFavorite) return;
+    updateFavorites([
+      ...favorites,
+      {
+        id: `custom:${Date.now()}`,
+        slot: 'custom',
+        label: tripPlan.destinationName.slice(0, 10),
+        name: tripPlan.destinationName,
+        address: '주행 도착지 저장',
+        location: tripPlan.destination,
+      },
+    ]);
+  };
+
   const inActiveHud = tab === 'drive' && tripPlan !== null && activeDriveMode !== null;
-  const hideBottomNav = inActiveHud || tab === 'diagnostics';
+  const hideBottomNav = inActiveHud || safetyDrive !== null || tab === 'diagnostics';
 
   return (
     <div className="app-frame">
-      {tab === 'search' && (
+      {safetyDrive && (
+        <SafetyDriveScreen
+          initialDriveMode={safetyDrive.mode}
+          initialLocation={safetyDrive.initialLocation}
+          settings={settings}
+          onToggleTts={() => updateSettings({ ttsEnabled: !settings.ttsEnabled })}
+          onChangeThemeMode={(themeMode) => updateSettings({ themeMode })}
+          onSelectDestination={handleSafetySelectDestination}
+          onExit={() => setSafetyDrive(null)}
+        />
+      )}
+
+      {!safetyDrive && tab === 'search' && (
         <SearchScreen
           settings={settings}
           health={health}
@@ -165,42 +238,56 @@ export function App() {
           loadingRoute={loadingRoute}
           routeError={routeError}
           onUpdateSettings={updateSettings}
+          onUpdateFavorites={updateFavorites}
+          onRemoveRecent={(id) => setRecents(removeRecent(id))}
+          onClearRecents={() => setRecents(clearRecents())}
           onRefreshHealth={() => void refreshHealth(settings.apiBaseUrl)}
           onOpenSettings={() => setTab('settings')}
+          onStartSafetyDrive={(mode, initialLocation) =>
+            setSafetyDrive({ mode, initialLocation })
+          }
           onSelectDestination={(dest) => void handleSelectDestination(dest)}
         />
       )}
 
-      {tab === 'drive' && tripPlan && activeDriveMode === null && (
+      {!safetyDrive && tab === 'drive' && tripPlan && activeDriveMode === null && (
         <PreviewScreen
           trip={tripPlan}
+          settings={settings}
+          onUpdateTripPlan={(next) => {
+            setTripPlan(next);
+            updateSettings({ preference: next.preference });
+          }}
           onBack={() => setTab('search')}
           onStartDrive={(mode) => setActiveDriveMode(mode)}
         />
       )}
 
-      {tab === 'drive' && tripPlan && activeDriveMode !== null && (
+      {!safetyDrive && tab === 'drive' && tripPlan && activeDriveMode !== null && (
         <DriveHudScreen
           trip={tripPlan}
           driveMode={activeDriveMode}
           settings={settings}
           capturedLaneObservations={capturedLaneObservations}
+          isDestinationFavorite={isTripDestFavorite}
           onToggleTts={() => updateSettings({ ttsEnabled: !settings.ttsEnabled })}
           onChangeThemeMode={(themeMode) => updateSettings({ themeMode })}
+          onChangePreference={(preference) => updateSettings({ preference })}
+          onSaveDestinationFavorite={handleSaveTripDestFavorite}
           onRecordVote={handleRecordVote}
           onOpenDiagnostics={() => openDiagnosticsFrom('drive')}
           onExit={() => setActiveDriveMode(null)}
         />
       )}
 
-      {tab === 'log' && (
+      {!safetyDrive && tab === 'log' && (
         <VoteLogScreen
           entries={voteLog}
           onClear={() => setVoteLog(clearVoteLog())}
         />
       )}
 
-      {tab === 'settings' && (
+      {!safetyDrive && tab === 'settings' && (
         <SettingsScreen
           settings={settings}
           health={health}
@@ -211,7 +298,7 @@ export function App() {
         />
       )}
 
-      {tab === 'diagnostics' && (
+      {!safetyDrive && tab === 'diagnostics' && (
         <DiagnosticsScreen
           settings={settings}
           health={health}

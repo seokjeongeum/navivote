@@ -6,6 +6,7 @@ import { QuotaAndCacheManager } from './quota';
 import { registerConsensusRoute } from './routes/consensus';
 import { registerHealthRoute } from './routes/health';
 import { registerPlacesRoute } from './routes/places';
+import { registerSafetyRoute } from './routes/safety';
 
 export async function buildApp(config: AppConfig = loadConfig()): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
@@ -25,6 +26,7 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<Fastif
 
   registerHealthRoute(app, config, quotaManager);
   registerPlacesRoute(app, config);
+  registerSafetyRoute(app, config);
   registerConsensusRoute(app, config, quotaManager);
 
   return app;

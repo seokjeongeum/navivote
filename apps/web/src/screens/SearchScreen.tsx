@@ -5,26 +5,37 @@ import {
   type PlaceCandidate,
   type ProviderError,
   type RoutePreference,
+  type WaypointInput,
 } from '@navivote/consensus';
 import {
   Briefcase,
   Clock,
+  Edit3,
   Home,
   LocateFixed,
   MapPin,
+  Mic,
+  MicOff,
   Navigation,
+  Plus,
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
+  Star,
+  Trash2,
+  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapCanvas } from '../components/MapCanvas';
 import { reverseGeocode, searchPlaces } from '../services/apiClient';
 import { formatDistanceKo, PREFERENCE_LABEL_KO } from '../services/format';
 import { getCurrentPlatformPosition, isNativeRuntime } from '../services/platform';
+import { isVoiceSearchSupported, startKoreanVoiceSearch } from '../services/voiceSearch';
 import type {
   AppSettings,
+  DriveMode,
   FavoritePlace,
   HealthResponse,
   RecentPlace,
@@ -40,19 +51,32 @@ interface SearchScreenProps {
   loadingRoute: boolean;
   routeError: string | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onUpdateFavorites: (next: FavoritePlace[]) => void;
+  onRemoveRecent: (id: string) => void;
+  onClearRecents: () => void;
   onRefreshHealth: () => void;
   onOpenSettings: () => void;
+  onStartSafetyDrive: (mode: DriveMode, startPoint: LatLng) => void;
   onSelectDestination: (dest: {
     name: string;
     address: string;
     location: LatLng;
     origin?: LatLng;
     originName?: string;
+    waypoints?: WaypointInput[];
     scenarioId?: string;
   }) => void;
 }
 
+type PickMode = 'destination' | 'origin' | 'waypoint' | { editFavoriteIndex: number };
+
 const DEFAULT_ORIGIN: LatLng = { lat: 37.49795, lng: 127.02763 }; // 강남역 기본 출발지
+const ALL_PREFERENCES: RoutePreference[] = [
+  'RECOMMENDED',
+  'FASTEST',
+  'TOLL_FREE',
+  'HIGHWAY_FIRST',
+];
 
 export function SearchScreen({
   settings,
@@ -63,13 +87,19 @@ export function SearchScreen({
   loadingRoute,
   routeError,
   onUpdateSettings,
+  onUpdateFavorites,
+  onRemoveRecent,
+  onClearRecents,
   onRefreshHealth,
   onOpenSettings,
+  onStartSafetyDrive,
   onSelectDestination,
 }: SearchScreenProps) {
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<PlaceCandidate[]>([]);
+  const [autocompleteResults, setAutocompleteResults] = useState<PlaceCandidate[]>([]);
+  const [showAutocomplete, setShowAutocomplete] = useState(false);
   const [searchErrors, setSearchErrors] = useState<ProviderError[]>([]);
   const [searchAttempted, setSearchAttempted] = useState(false);
   const [pinned, setPinned] = useState<LatLng | null>(null);
@@ -77,6 +107,22 @@ export function SearchScreen({
   const [originName, setOriginName] = useState<string>('강남역');
   const [originFromGps, setOriginFromGps] = useState(false);
   const [locatingOrigin, setLocatingOrigin] = useState(false);
+
+  const [waypoints, setWaypoints] = useState<WaypointInput[]>([]);
+  const [pickMode, setPickMode] = useState<PickMode>('destination');
+  const [editingFavorites, setEditingFavorites] = useState(false);
+  const [addFavOpen, setAddFavOpen] = useState(false);
+  const [newFavLabel, setNewFavLabel] = useState('');
+  const [newFavPlace, setNewFavPlace] = useState<{
+    name: string;
+    address: string;
+    location: LatLng;
+  } | null>(null);
+
+  const [listeningVoice, setListeningVoice] = useState(false);
+  const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
+  const stopVoiceRef = useRef<(() => void) | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const locateCurrentOrigin = useCallback(async () => {
     setLocatingOrigin(true);
@@ -106,12 +152,86 @@ export function SearchScreen({
     if (isNativeRuntime()) {
       void locateCurrentOrigin();
     }
+    return () => {
+      stopVoiceRef.current?.();
+    };
   }, [locateCurrentOrigin]);
 
-  const runSearch = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  // Local immediate filter for autocomplete (0 quota)
+  const localMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const seen = new Set<string>();
+    const list: Array<{ id: string; name: string; address: string; location: LatLng; tag: string }> = [];
+    for (const fav of favorites) {
+      if (
+        fav.label.toLowerCase().includes(q) ||
+        fav.name.toLowerCase().includes(q) ||
+        fav.address.toLowerCase().includes(q)
+      ) {
+        const key = `${fav.name}:${fav.location.lat.toFixed(4)}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push({
+            id: `fav:${fav.label}`,
+            name: fav.name,
+            address: fav.address,
+            location: fav.location,
+            tag: fav.label,
+          });
+        }
+      }
+    }
+    for (const rec of recents) {
+      if (rec.name.toLowerCase().includes(q) || rec.address.toLowerCase().includes(q)) {
+        const key = `${rec.name}:${rec.location.lat.toFixed(4)}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push({
+            id: `rec:${rec.id}`,
+            name: rec.name,
+            address: rec.address,
+            location: rec.location,
+            tag: '최근',
+          });
+        }
+      }
+    }
+    return list.slice(0, 4);
+  }, [query, favorites, recents]);
+
+  // 350ms debounced remote autocomplete at >= 2 chars
+  useEffect(() => {
     const trimmed = query.trim();
+    if (trimmed.length < 2 || !showAutocomplete) {
+      setAutocompleteResults([]);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      searchPlaces({
+        apiBaseUrl: settings.apiBaseUrl,
+        query: trimmed,
+        mode: settings.mode,
+        near: origin,
+      })
+        .then((res) => {
+          if (active) setAutocompleteResults(res.places.slice(0, 5));
+        })
+        .catch(() => {
+          if (active) setAutocompleteResults([]);
+        });
+    }, 350);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [query, showAutocomplete, settings.apiBaseUrl, settings.mode, origin]);
+
+  const executeSearch = async (term: string) => {
+    const trimmed = term.trim();
     if (!trimmed) return;
+    setShowAutocomplete(false);
     setSearching(true);
     setSearchAttempted(true);
     setSearchErrors([]);
@@ -138,10 +258,118 @@ export function SearchScreen({
     }
   };
 
+  const runSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    await executeSearch(query);
+  };
+
+  const handleVoiceSearchToggle = () => {
+    if (listeningVoice) {
+      stopVoiceRef.current?.();
+      setListeningVoice(false);
+      return;
+    }
+    setVoiceMessage(null);
+    setListeningVoice(true);
+    stopVoiceRef.current = startKoreanVoiceSearch({
+      onResult: (transcript) => {
+        setQuery(transcript);
+        setVoiceMessage(`"${transcript}" 음성 인식됨`);
+        void executeSearch(transcript);
+      },
+      onError: (msg) => {
+        setVoiceMessage(msg);
+        searchInputRef.current?.focus();
+      },
+      onEnd: () => {
+        setListeningVoice(false);
+      },
+    });
+  };
+
+  const handlePickedPlace = (place: {
+    name: string;
+    address: string;
+    location: LatLng;
+    scenarioId?: string;
+  }) => {
+    setShowAutocomplete(false);
+    if (pickMode === 'origin') {
+      setOrigin(place.location);
+      setOriginName(place.name);
+      setOriginFromGps(false);
+      setPickMode('destination');
+      return;
+    }
+    if (pickMode === 'waypoint') {
+      if (waypoints.length < 3) {
+        setWaypoints((prev) => [...prev, { ...place.location, name: place.name }]);
+      }
+      setPickMode('destination');
+      return;
+    }
+    if (typeof pickMode === 'object' && 'editFavoriteIndex' in pickMode) {
+      const idx = pickMode.editFavoriteIndex;
+      const updated = favorites.map((f, i) =>
+        i === idx
+          ? { ...f, name: place.name, address: place.address, location: place.location }
+          : f,
+      );
+      onUpdateFavorites(updated);
+      setPickMode('destination');
+      setEditingFavorites(false);
+      return;
+    }
+    onSelectDestination({
+      name: place.name,
+      address: place.address,
+      location: place.location,
+      origin,
+      originName,
+      waypoints,
+      scenarioId: place.scenarioId,
+    });
+  };
+
+  const openAddFavoriteForPlace = (place: { name: string; address: string; location: LatLng }) => {
+    setNewFavPlace(place);
+    setNewFavLabel(place.name.slice(0, 10));
+    setAddFavOpen(true);
+  };
+
+  const saveNewFavorite = () => {
+    if (!newFavPlace) return;
+    const label = newFavLabel.trim() || newFavPlace.name.slice(0, 8);
+    const next: FavoritePlace[] = [
+      ...favorites,
+      {
+        id: `custom:${Date.now()}`,
+        slot: 'custom',
+        label,
+        name: newFavPlace.name,
+        address: newFavPlace.address,
+        location: newFavPlace.location,
+      },
+    ];
+    onUpdateFavorites(next);
+    setAddFavOpen(false);
+    setNewFavPlace(null);
+    setNewFavLabel('');
+  };
+
   const serverConnected = health !== null;
   const liveKeyCount = health
     ? Object.values(health.providers).filter(Boolean).length
     : 0;
+
+  const pickBannerKo =
+    pickMode === 'origin'
+      ? '출발지 변경 모드 — 검색 결과·즐겨찾기·지도 핀을 탭하면 출발지로 설정됩니다.'
+      : pickMode === 'waypoint'
+        ? `경유지 추가 모드 (${waypoints.length}/3) — 장소를 탭하면 경유지에 추가됩니다.`
+        : typeof pickMode === 'object'
+          ? `"${favorites[pickMode.editFavoriteIndex]?.label}" 장소 변경 모드 — 새 위치를 선택해 주세요.`
+          : null;
 
   return (
     <div className="screen-scroll">
@@ -184,6 +412,39 @@ export function SearchScreen({
         </button>
       </div>
 
+      {/* Quick Safety Driving Mode Launch Card */}
+      <div className="safety-launch-card">
+        <div className="row" style={{ gap: 8, minWidth: 0 }}>
+          <div className="safety-launch-icon">
+            <ShieldCheck size={18} />
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 800 }}>목적지 없이 안전운전</div>
+            <div className="muted" style={{ fontSize: 11 }}>
+              3D 벡터 지도 · 제한속도 · 단속 · 스쿨존 경고
+            </div>
+          </div>
+        </div>
+        <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            style={{ minHeight: 32, padding: '0 10px', fontSize: 12 }}
+            onClick={() => onStartSafetyDrive('gps', origin)}
+          >
+            안전운전
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ minHeight: 32, padding: '0 9px', fontSize: 11.5 }}
+            onClick={() => onStartSafetyDrive('sim', origin)}
+          >
+            모의
+          </button>
+        </div>
+      </div>
+
       {!serverConnected && !checkingHealth && (
         <div className="alert-box stack" style={{ gap: 8 }}>
           <div>
@@ -211,12 +472,33 @@ export function SearchScreen({
 
       {routeError && <div className="alert-box">{routeError}</div>}
 
-      <div className="segmented" role="group" aria-label="경로 탐색 옵션">
-        {(['RECOMMENDED', 'FASTEST', 'TOLL_FREE'] as RoutePreference[]).map((pref) => (
+      {pickBannerKo && (
+        <div className="alert-box alert-info row-between" style={{ fontSize: 12 }}>
+          <span>{pickBannerKo}</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ minHeight: 26, padding: '0 8px', fontSize: 11 }}
+            onClick={() => setPickMode('destination')}
+          >
+            취소
+          </button>
+        </div>
+      )}
+
+      {/* 4 Route Preferences */}
+      <div
+        className="segmented"
+        role="group"
+        aria-label="경로 탐색 옵션"
+        style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}
+      >
+        {ALL_PREFERENCES.map((pref) => (
           <button
             key={pref}
             type="button"
             className={settings.preference === pref ? 'active' : ''}
+            style={{ fontSize: 12.5 }}
             onClick={() => onUpdateSettings({ preference: pref })}
           >
             {PREFERENCE_LABEL_KO[pref]}
@@ -224,45 +506,166 @@ export function SearchScreen({
         ))}
       </div>
 
-      <form onSubmit={runSearch} className="row">
-        <div style={{ position: 'relative', flex: 1 }}>
-          <Search
-            size={16}
-            style={{
-              position: 'absolute',
-              left: 12,
-              top: '50%',
-              transform: 'translateY(-50%)',
-              color: 'var(--text-muted)',
-            }}
-          />
-          <input
-            className="input-field"
-            style={{ paddingLeft: 38 }}
-            placeholder="목적지 검색 (판교역, 잠실역 등)"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-        <button type="submit" className="btn btn-primary" disabled={searching || loadingRoute}>
-          {searching ? '검색 중' : '검색'}
-        </button>
-      </form>
+      {/* Search Bar with Voice Mic + Autocomplete */}
+      <div style={{ position: 'relative' }}>
+        <form onSubmit={runSearch} className="row">
+          <div style={{ position: 'relative', flex: 1 }}>
+            <Search
+              size={16}
+              style={{
+                position: 'absolute',
+                left: 12,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--text-muted)',
+              }}
+            />
+            <input
+              ref={searchInputRef}
+              className="input-field"
+              style={{ paddingLeft: 38, paddingRight: 42 }}
+              placeholder={
+                pickMode === 'origin'
+                  ? '출발지 검색…'
+                  : pickMode === 'waypoint'
+                    ? '경유지 검색…'
+                    : '목적지 검색 (판교역, 잠실역 등)'
+              }
+              value={query}
+              onFocus={() => setShowAutocomplete(true)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setShowAutocomplete(true);
+              }}
+            />
+            <button
+              type="button"
+              className={`voice-mic-btn ${listeningVoice ? 'listening' : ''}`}
+              onClick={handleVoiceSearchToggle}
+              aria-label={listeningVoice ? '음성 검색 중지' : '한국어 음성 검색'}
+              title={isVoiceSearchSupported() ? '한국어 음성 검색' : '음성 검색 (미지원 시 안내)'}
+            >
+              {listeningVoice ? <MicOff size={16} /> : <Mic size={16} />}
+            </button>
+          </div>
+          <button type="submit" className="btn btn-primary" disabled={searching || loadingRoute}>
+            {searching ? '검색 중' : '검색'}
+          </button>
+        </form>
 
-      <div className="row-between" style={{ fontSize: 12, padding: '0 2px' }}>
-        <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          출발지: <strong style={{ color: 'var(--text)' }}>{originName}</strong>
-          {originFromGps ? ' (GPS)' : ' (기본)'}
-        </span>
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={locatingOrigin}
-          onClick={() => void locateCurrentOrigin()}
-          style={{ minHeight: 28, padding: '0 10px', fontSize: 11, flexShrink: 0 }}
-        >
-          <LocateFixed size={12} /> {locatingOrigin ? '측위 중…' : '내 위치'}
-        </button>
+        {voiceMessage && (
+          <div className="muted" style={{ fontSize: 11.5, marginTop: 4, paddingLeft: 4 }}>
+            {voiceMessage}
+          </div>
+        )}
+
+        {showAutocomplete && (localMatches.length > 0 || autocompleteResults.length > 0) && (
+          <div className="autocomplete-dropdown">
+            {localMatches.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className="autocomplete-item"
+                onClick={() => handlePickedPlace(m)}
+              >
+                <span className="pill" style={{ fontSize: 10, padding: '1px 6px' }}>{m.tag}</span>
+                <span style={{ flex: 1, textAlign: 'left', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {m.name}
+                </span>
+              </button>
+            ))}
+            {autocompleteResults.map((p) => (
+              <button
+                key={`ac:${p.id}`}
+                type="button"
+                className="autocomplete-item"
+                onClick={() =>
+                  handlePickedPlace({
+                    name: p.name,
+                    address: p.roadAddress || p.address,
+                    location: p.location,
+                  })
+                }
+              >
+                <Search size={12} color="#94a3b8" />
+                <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {p.name}
+                  </div>
+                  <div className="muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {p.roadAddress || p.address}
+                  </div>
+                </div>
+                {p.distanceM !== undefined && (
+                  <span className="muted tabular" style={{ fontSize: 11 }}>
+                    {formatDistanceKo(p.distanceM)}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Origin + Waypoints Bar */}
+      <div className="card stack" style={{ padding: '10px 12px', gap: 8 }}>
+        <div className="row-between" style={{ fontSize: 12 }}>
+          <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            출발: <strong style={{ color: 'var(--text-primary)' }}>{originName}</strong>
+            {originFromGps ? ' (GPS)' : ''}
+          </span>
+          <div className="row" style={{ gap: 5, flexShrink: 0 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${pickMode === 'origin' ? 'btn-primary' : ''}`}
+              style={{ minHeight: 26, padding: '0 8px', fontSize: 11 }}
+              onClick={() => setPickMode(pickMode === 'origin' ? 'destination' : 'origin')}
+            >
+              변경
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={locatingOrigin}
+              onClick={() => void locateCurrentOrigin()}
+              style={{ minHeight: 26, padding: '0 8px', fontSize: 11 }}
+            >
+              <LocateFixed size={11} /> {locatingOrigin ? '측위…' : '내 위치'}
+            </button>
+          </div>
+        </div>
+
+        <div className="row-between" style={{ fontSize: 12 }}>
+          <span className="muted">경유지 ({waypoints.length}/3)</span>
+          <button
+            type="button"
+            className={`btn btn-sm ${pickMode === 'waypoint' ? 'btn-primary' : ''}`}
+            disabled={waypoints.length >= 3 && pickMode !== 'waypoint'}
+            style={{ minHeight: 26, padding: '0 8px', fontSize: 11 }}
+            onClick={() => setPickMode(pickMode === 'waypoint' ? 'destination' : 'waypoint')}
+          >
+            <Plus size={11} /> 경유지 추가
+          </button>
+        </div>
+
+        {waypoints.length > 0 && (
+          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            {waypoints.map((wp, idx) => (
+              <span key={`${wp.lat}-${wp.lng}-${idx}`} className="pill" style={{ gap: 6, padding: '4px 8px' }}>
+                <strong style={{ color: '#818cf8' }}>{idx + 1}</strong>
+                <span>{wp.name || `${wp.lat.toFixed(3)},${wp.lng.toFixed(3)}`}</span>
+                <button
+                  type="button"
+                  style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex' }}
+                  aria-label={`경유지 ${idx + 1} 삭제`}
+                  onClick={() => setWaypoints((prev) => prev.filter((_, i) => i !== idx))}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {searchErrors.length > 0 && (
@@ -284,114 +687,213 @@ export function SearchScreen({
             </div>
           ) : (
             results.map((place) => (
-              <button
+              <div
                 key={place.id}
-                type="button"
-                className="card"
-                disabled={loadingRoute}
-                onClick={() =>
-                  onSelectDestination({
-                    name: place.name,
-                    address: place.roadAddress || place.address,
-                    location: place.location,
-                    origin,
-                    originName,
-                  })
-                }
-                style={{
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 8,
-                }}
+                className="card row-between"
+                style={{ gap: 8, padding: '10px 12px' }}
               >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 15, fontWeight: 700 }}>{place.name}</div>
+                <button
+                  type="button"
+                  disabled={loadingRoute}
+                  onClick={() =>
+                    handlePickedPlace({
+                      name: place.name,
+                      address: place.roadAddress || place.address,
+                      location: place.location,
+                    })
+                  }
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    background: 'transparent',
+                    border: 'none',
+                    padding: 0,
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontSize: 14.5, fontWeight: 700 }}>{place.name}</div>
                   <div
                     className="muted"
                     style={{
-                      fontSize: 12,
+                      fontSize: 11.5,
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                     }}
                   >
                     {place.roadAddress || place.address}
+                    {place.distanceM !== undefined ? ` · ${formatDistanceKo(place.distanceM)}` : ''}
                   </div>
-                </div>
-                <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                  {place.distanceM !== undefined && (
-                    <div className="tabular" style={{ fontSize: 12, fontWeight: 700, color: '#93c5fd' }}>
-                      {formatDistanceKo(place.distanceM)}
-                    </div>
+                </button>
+                <div className="row" style={{ gap: 4, flexShrink: 0 }}>
+                  {waypoints.length < 3 && pickMode === 'destination' && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ minHeight: 30, padding: '0 7px', fontSize: 11 }}
+                      title="경유지 추가"
+                      onClick={() =>
+                        setWaypoints((prev) => [
+                          ...prev,
+                          { ...place.location, name: place.name },
+                        ])
+                      }
+                    >
+                      +경유
+                    </button>
                   )}
-                  <div className="muted" style={{ fontSize: 10 }}>
-                    {place.source === 'mock' ? '데모 POI' : place.source.toUpperCase()}
-                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ minHeight: 30, padding: '0 7px' }}
+                    aria-label={`${place.name} 즐겨찾기 저장`}
+                    title="즐겨찾기 저장"
+                    onClick={() =>
+                      openAddFavoriteForPlace({
+                        name: place.name,
+                        address: place.roadAddress || place.address,
+                        location: place.location,
+                      })
+                    }
+                  >
+                    <Star size={13} color="#fbbf24" />
+                  </button>
                 </div>
-              </button>
+              </div>
             ))
           )}
         </div>
       )}
 
+      {/* Editable Favorites */}
       <div>
-        <p className="section-label">자주 가는 곳</p>
-        <div className="row">
-          {favorites.map((fav) => (
-            <button
-              key={fav.slot}
-              type="button"
-              className="btn"
-              style={{ flex: 1, justifyContent: 'flex-start' }}
-              disabled={loadingRoute}
-              onClick={() =>
-                onSelectDestination({
-                  name: fav.name,
-                  address: fav.address,
-                  location: fav.location,
-                  origin,
-                  originName,
-                })
-              }
-            >
-              {fav.slot === 'home' ? <Home size={16} /> : <Briefcase size={16} />}
-              <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-                <span style={{ fontSize: 13 }}>{fav.label}</span>
-                <span className="muted" style={{ fontSize: 11, fontWeight: 500 }}>
-                  {fav.name}
+        <div className="row-between" style={{ marginBottom: 8 }}>
+          <p className="section-label" style={{ margin: 0 }}>자주 가는 곳</p>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
+            onClick={() => setEditingFavorites((v) => !v)}
+          >
+            <Edit3 size={11} /> {editingFavorites ? '완료' : '편집'}
+          </button>
+        </div>
+
+        <div className="favorites-grid">
+          {favorites.map((fav, idx) => (
+            <div key={fav.id ?? `${fav.slot}-${idx}`} className="favorite-item-wrap">
+              <button
+                type="button"
+                className="btn"
+                style={{ width: '100%', justifyContent: 'flex-start', paddingRight: editingFavorites ? 54 : 12 }}
+                disabled={loadingRoute}
+                onClick={() => {
+                  if (editingFavorites) {
+                    setPickMode({ editFavoriteIndex: idx });
+                  } else {
+                    handlePickedPlace({
+                      name: fav.name,
+                      address: fav.address,
+                      location: fav.location,
+                    });
+                  }
+                }}
+              >
+                {fav.slot === 'home' ? (
+                  <Home size={16} />
+                ) : fav.slot === 'work' ? (
+                  <Briefcase size={16} />
+                ) : (
+                  <Star size={16} color="#fbbf24" />
+                )}
+                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0 }}>
+                  <span style={{ fontSize: 13 }}>{fav.label}</span>
+                  <span
+                    className="muted"
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 500,
+                      maxWidth: 112,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {editingFavorites ? '탭해 위치 변경' : fav.name}
+                  </span>
                 </span>
-              </span>
-            </button>
+              </button>
+              {editingFavorites && fav.slot === 'custom' && (
+                <button
+                  type="button"
+                  className="fav-delete-btn"
+                  aria-label={`${fav.label} 삭제`}
+                  onClick={() => onUpdateFavorites(favorites.filter((_, i) => i !== idx))}
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
           ))}
         </div>
       </div>
 
+      {/* Recent Destinations with individual delete */}
       {recents.length > 0 && (
         <div className="stack">
-          <p className="section-label">최근 목적지</p>
+          <div className="row-between">
+            <p className="section-label" style={{ margin: 0 }}>최근 목적지</p>
+            <button
+              type="button"
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--text-muted)',
+                fontSize: 11,
+                cursor: 'pointer',
+              }}
+              onClick={onClearRecents}
+            >
+              전체 삭제
+            </button>
+          </div>
           <div className="row" style={{ flexWrap: 'wrap' }}>
-            {recents.slice(0, 5).map((rec) => (
-              <button
-                key={rec.id}
-                type="button"
-                className="pill"
-                style={{ cursor: 'pointer', padding: '7px 12px' }}
-                disabled={loadingRoute}
-                onClick={() =>
-                  onSelectDestination({
-                    name: rec.name,
-                    address: rec.address,
-                    location: rec.location,
-                    origin,
-                    originName,
-                  })
-                }
-              >
-                <Clock size={12} /> {rec.name}
-              </button>
+            {recents.slice(0, 6).map((rec) => (
+              <span key={rec.id} className="pill" style={{ padding: '4px 8px 4px 10px', gap: 6 }}>
+                <button
+                  type="button"
+                  disabled={loadingRoute}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    padding: 0,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    cursor: 'pointer',
+                    fontSize: 12,
+                    fontWeight: 700,
+                  }}
+                  onClick={() =>
+                    handlePickedPlace({
+                      name: rec.name,
+                      address: rec.address,
+                      location: rec.location,
+                    })
+                  }
+                >
+                  <Clock size={12} /> {rec.name}
+                </button>
+                <button
+                  type="button"
+                  style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', color: 'var(--text-muted)' }}
+                  aria-label={`${rec.name} 최근 기록 삭제`}
+                  onClick={() => onRemoveRecent(rec.id)}
+                >
+                  <X size={12} />
+                </button>
+              </span>
             ))}
           </div>
         </div>
@@ -416,6 +918,7 @@ export function SearchScreen({
                   location: sc.destination,
                   origin: sc.origin,
                   originName: sc.originName,
+                  waypoints,
                   scenarioId: sc.id,
                 })
               }
@@ -436,39 +939,94 @@ export function SearchScreen({
       <div className="stack">
         <p className="section-label">
           <MapPin size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-          지도 핀으로 목적지 선택
+          3D 벡터 지도 핀으로 위치 선택
         </p>
         <MapCanvas
           routes={[]}
           origin={origin}
           destination={pinned}
+          waypoints={waypoints}
           pinDropEnabled
           onPinDrop={(pt) => setPinned(pt)}
           height={210}
         />
         {pinned && (
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={loadingRoute}
-            onClick={() =>
-              onSelectDestination({
-                name: `지도 핀 (${pinned.lat.toFixed(4)}, ${pinned.lng.toFixed(4)})`,
-                address: '사용자 지정 좌표',
-                location: pinned,
-                origin,
-                originName,
-              })
-            }
-          >
-            <Navigation size={16} /> 선택한 핀으로 다수결 경로 비교
-          </button>
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ flex: 1 }}
+              disabled={loadingRoute}
+              onClick={() =>
+                handlePickedPlace({
+                  name: `지도 핀 (${pinned.lat.toFixed(4)}, ${pinned.lng.toFixed(4)})`,
+                  address: '사용자 지정 좌표',
+                  location: pinned,
+                })
+              }
+            >
+              <Navigation size={15} />
+              {pickMode === 'origin'
+                ? '핀을 출발지로 설정'
+                : pickMode === 'waypoint'
+                  ? '핀을 경유지로 추가'
+                  : typeof pickMode === 'object'
+                    ? '핀으로 즐겨찾기 변경'
+                    : '선택한 핀으로 다수결 비교'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              title="핀을 즐겨찾기에 저장"
+              onClick={() =>
+                openAddFavoriteForPlace({
+                  name: `지도 핀 (${pinned.lat.toFixed(4)}, ${pinned.lng.toFixed(4)})`,
+                  address: '사용자 지정 좌표',
+                  location: pinned,
+                })
+              }
+            >
+              <Star size={16} color="#fbbf24" />
+            </button>
+          </div>
         )}
       </div>
 
       <div className="muted" style={{ fontSize: 11, textAlign: 'center', marginTop: 4 }}>
         기본 우선순위: {DEFAULT_PRIORITY_ORDER.map((p) => PROVIDER_LABEL_KO[p]).join(' > ')}
       </div>
+
+      {/* Add Custom Favorite Modal */}
+      {addFavOpen && newFavPlace && (
+        <div className="sheet-backdrop center" onClick={() => setAddFavOpen(false)}>
+          <div className="arrival-modal-card" style={{ textAlign: 'left', alignItems: 'stretch' }} onClick={(e) => e.stopPropagation()}>
+            <div className="row-between">
+              <strong style={{ fontSize: 15 }}>즐겨찾기 저장</strong>
+              <button type="button" className="icon-close-btn" onClick={() => setAddFavOpen(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+              {newFavPlace.name} ({newFavPlace.address})
+            </div>
+            <input
+              className="input-field"
+              style={{ marginTop: 10 }}
+              placeholder="별칭 입력 (예: 본가, 헬스장)"
+              value={newFavLabel}
+              onChange={(e) => setNewFavLabel(e.target.value)}
+            />
+            <div className="row" style={{ marginTop: 12 }}>
+              <button type="button" className="btn btn-sm" style={{ flex: 1 }} onClick={() => setAddFavOpen(false)}>
+                취소
+              </button>
+              <button type="button" className="btn btn-sm btn-primary" style={{ flex: 1 }} onClick={saveNewFavorite}>
+                저장
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import {
   haversineDistanceM,
   type LatLng,
+  type NearbyPoiCategory,
   type PlaceCandidate,
   type ProviderError,
 } from '@navivote/consensus';
@@ -194,6 +195,87 @@ export async function searchLivePlaces(
   }
 
   return { places: deduped, errors };
+}
+
+/**
+ * Searches nearby driving amenities (gas station, EV charger, parking, highway rest stop)
+ * using the existing KAKAO_REST_API_KEY (Kakao Local category + keyword search).
+ */
+export async function searchNearbyCategoryLive(
+  category: NearbyPoiCategory,
+  near: LatLng,
+  radiusM: number,
+  config: AppConfig,
+): Promise<{ places: PlaceCandidate[]; errors: ProviderError[] }> {
+  if (!config.kakaoRestApiKey) {
+    return {
+      places: [],
+      errors: [
+        {
+          provider: 'kakao',
+          code: 'MISSING_KEY',
+          message: 'KAKAO_REST_API_KEY가 설정되지 않았습니다.',
+        },
+      ],
+    };
+  }
+
+  const clampedRadius = Math.max(500, Math.min(20_000, Math.round(radiusM)));
+  let url: URL;
+  if (category === 'gas' || category === 'parking') {
+    url = new URL('https://dapi.kakao.com/v2/local/search/category.json');
+    url.searchParams.set('category_group_code', category === 'gas' ? 'OL7' : 'PK6');
+    url.searchParams.set('x', String(near.lng));
+    url.searchParams.set('y', String(near.lat));
+    url.searchParams.set('radius', String(clampedRadius));
+    url.searchParams.set('sort', 'distance');
+    url.searchParams.set('size', '10');
+  } else {
+    url = new URL('https://dapi.kakao.com/v2/local/search/keyword.json');
+    url.searchParams.set('query', category === 'ev' ? '전기차 충전소' : '휴게소');
+    url.searchParams.set('x', String(near.lng));
+    url.searchParams.set('y', String(near.lat));
+    url.searchParams.set('radius', String(Math.max(clampedRadius, category === 'rest' ? 20_000 : 8_000)));
+    url.searchParams.set('sort', 'distance');
+    url.searchParams.set('size', '10');
+  }
+
+  try {
+    const raw = (await fetchJsonWithTimeout(
+      'kakao',
+      url.toString(),
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `KakaoAK ${config.kakaoRestApiKey}`,
+        },
+      },
+      config.providerTimeoutMs,
+    )) as KakaoLocalResponse;
+
+    const places = (raw.documents ?? [])
+      .map((doc): PlaceCandidate | null => {
+        const lat = Number(doc.y);
+        const lng = Number(doc.x);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || !doc.place_name) return null;
+        const dist = doc.distance ? Number(doc.distance) : haversineDistanceM(near, { lat, lng });
+        return {
+          id: `kakao:${category}:${doc.id ?? doc.place_name}`,
+          name: doc.place_name,
+          address: doc.address_name ?? '',
+          roadAddress: doc.road_address_name || undefined,
+          category: doc.category_group_name || category,
+          location: { lat, lng },
+          distanceM: Number.isFinite(dist) ? Math.round(dist) : undefined,
+          source: 'kakao',
+        };
+      })
+      .filter((p): p is PlaceCandidate => p !== null);
+
+    return { places, errors: [] };
+  } catch (err) {
+    return { places: [], errors: [toProviderError('kakao', err)] };
+  }
 }
 
 interface KakaoCoord2RegionResponse {

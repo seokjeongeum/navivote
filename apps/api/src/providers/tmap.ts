@@ -3,6 +3,7 @@ import {
   type LatLng,
   type NormalizedRoute,
   type RoutePreference,
+  type WaypointInput,
 } from '@navivote/consensus';
 import type { AppConfig } from '../config';
 import { fetchJsonWithTimeout, ProviderRequestError } from './http';
@@ -13,6 +14,8 @@ function mapTmapSearchOption(preference: RoutePreference): number {
       return 2; // 교통최적 + 최소시간
     case 'TOLL_FREE':
       return 1; // 교통최적 + 무료우선
+    case 'HIGHWAY_FIRST':
+      return 4; // 교통최적 + 고속도로우선
     case 'RECOMMENDED':
     default:
       return 0; // 교통최적 + 추천
@@ -24,6 +27,7 @@ export async function fetchTmapRoute(
   destination: LatLng,
   preference: RoutePreference,
   config: AppConfig,
+  waypoints?: WaypointInput[],
 ): Promise<NormalizedRoute> {
   if (!config.tmapAppKey) {
     throw new ProviderRequestError({
@@ -31,6 +35,20 @@ export async function fetchTmapRoute(
       code: 'MISSING_KEY',
       message: 'TMAP_APP_KEY가 설정되지 않았습니다.',
     });
+  }
+
+  const bodyPayload: Record<string, unknown> = {
+    startX: origin.lng,
+    startY: origin.lat,
+    endX: destination.lng,
+    endY: destination.lat,
+    reqCoordType: 'WGS84GEO',
+    resCoordType: 'WGS84GEO',
+    searchOption: mapTmapSearchOption(preference),
+    trafficInfo: 'Y',
+  };
+  if (waypoints && waypoints.length > 0) {
+    bodyPayload.passList = waypoints.slice(0, 3).map((w) => `${w.lng},${w.lat}`).join('_');
   }
 
   const raw = await fetchJsonWithTimeout(
@@ -43,16 +61,7 @@ export async function fetchTmapRoute(
         Accept: 'application/json',
         appKey: config.tmapAppKey,
       },
-      body: JSON.stringify({
-        startX: origin.lng,
-        startY: origin.lat,
-        endX: destination.lng,
-        endY: destination.lat,
-        reqCoordType: 'WGS84GEO',
-        resCoordType: 'WGS84GEO',
-        searchOption: mapTmapSearchOption(preference),
-        trafficInfo: 'Y',
-      }),
+      body: JSON.stringify(bodyPayload),
     },
     config.providerTimeoutMs,
   );

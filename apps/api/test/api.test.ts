@@ -283,4 +283,80 @@ describe('NaviVote Fastify API proxy', () => {
     assert.equal(body.quota.providers.naver.used, 0);
     assert.equal(body.quota.providers.kakao.used, 0);
   });
+
+  it('POST /api/routes/consensus supports HIGHWAY_FIRST and up to 3 waypoints in mock mode', async () => {
+    const sc = MOCK_SCENARIOS.find((s) => s.id === 'dongtan-pangyo')!;
+    const baseRes = await app.inject({
+      method: 'POST',
+      url: '/api/routes/consensus',
+      payload: {
+        origin: sc.origin,
+        destination: sc.destination,
+        preference: 'RECOMMENDED',
+        mode: 'mock',
+        scenarioId: sc.id,
+      },
+    });
+    const hwWithWpRes = await app.inject({
+      method: 'POST',
+      url: '/api/routes/consensus',
+      payload: {
+        origin: sc.origin,
+        destination: sc.destination,
+        waypoints: [{ lat: 37.2349, lng: 127.1052, name: '기흥휴게소' }],
+        preference: 'HIGHWAY_FIRST',
+        mode: 'mock',
+        scenarioId: sc.id,
+      },
+    });
+    assert.equal(baseRes.statusCode, 200);
+    assert.equal(hwWithWpRes.statusCode, 200);
+    const hwBody = hwWithWpRes.json();
+    assert.equal(hwBody.routes[0].preference, 'HIGHWAY_FIRST');
+    assert.ok(hwBody.routes[0].steps.some((s: { roadName: string }) => s.roadName === '기흥휴게소'));
+    assert.ok(hwBody.routes[0].summary.tollFareKrw >= 1200);
+  });
+
+  it('GET /api/places/nearby validates category/coords and returns sorted mock POIs', async () => {
+    const badCat = await app.inject({
+      method: 'GET',
+      url: '/api/places/nearby?category=invalid&lat=37.17&lng=127.13',
+    });
+    assert.equal(badCat.statusCode, 400);
+
+    for (const category of ['gas', 'ev', 'parking', 'rest']) {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/places/nearby?category=${category}&lat=37.174961&lng=127.133409&mode=mock`,
+      });
+      assert.equal(res.statusCode, 200);
+      const body = res.json();
+      assert.equal(body.category, category);
+      assert.ok(body.places.length >= 2);
+      assert.ok((body.places[0].distanceM ?? 0) <= (body.places[1].distanceM ?? Infinity));
+    }
+
+    const liveRes = await app.inject({
+      method: 'GET',
+      url: '/api/places/nearby?category=gas&lat=37.174961&lng=127.133409&mode=live',
+    });
+    assert.equal(liveRes.statusCode, 200);
+    assert.equal(liveRes.json().errors[0].code, 'MISSING_KEY');
+  });
+
+  it('GET /api/safety/nearby validates coords and returns Dongtan9 school zone & camera fixtures in mock mode', async () => {
+    const bad = await app.inject({ method: 'GET', url: '/api/safety/nearby?lat=bad&lng=127' });
+    assert.equal(bad.statusCode, 400);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/safety/nearby?lat=37.174961&lng=127.133409&radiusM=1500&mode=mock',
+    });
+    assert.equal(res.statusCode, 200);
+    const body = res.json();
+    assert.equal(body.mode, 'mock');
+    assert.ok(body.alerts.some((a: { type: string }) => a.type === 'SCHOOL_ZONE'));
+    assert.ok(body.alerts.some((a: { type: string }) => a.type === 'CAMERA_SIGNAL_SPEED'));
+    assert.equal(body.osmMaxSpeedKmh, 30);
+  });
 });

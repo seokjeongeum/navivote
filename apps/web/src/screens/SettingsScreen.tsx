@@ -5,8 +5,9 @@ import {
   resolveAutoDayNight,
   type ProviderId,
 } from '@navivote/consensus';
-import { Activity, ArrowDown, ArrowUp, RefreshCw, Volume2 } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, BellRing, RefreshCw, Volume2 } from 'lucide-react';
 import { PROVIDER_COLOR } from '../services/format';
+import { playTurnChime } from '../services/soundEffects';
 import { speakKo } from '../services/speech';
 import type { AppSettings, HealthResponse, ThemeMode } from '../types/app';
 
@@ -240,6 +241,26 @@ export function SettingsScreen({
         >
           <Volume2 size={14} /> 음성 테스트 재생
         </button>
+
+        <div className="row-between" style={{ marginTop: 6, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>효과음 (차임 · 과속 · 도착)</div>
+            <div className="muted" style={{ fontSize: 12 }}>
+              회전 안내 차임, 단속 과속 경고음, 목적지 도착 멜로디
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`btn btn-sm ${settings.soundEffectsEnabled ? 'btn-success' : ''}`}
+            onClick={() => {
+              const next = !settings.soundEffectsEnabled;
+              onUpdateSettings({ soundEffectsEnabled: next });
+              if (next) playTurnChime(true);
+            }}
+          >
+            <BellRing size={13} /> {settings.soundEffectsEnabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
       </div>
 
       <div className="card stack">

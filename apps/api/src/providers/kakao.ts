@@ -3,6 +3,7 @@ import {
   type LatLng,
   type NormalizedRoute,
   type RoutePreference,
+  type WaypointInput,
 } from '@navivote/consensus';
 import type { AppConfig } from '../config';
 import { fetchJsonWithTimeout, ProviderRequestError } from './http';
@@ -16,6 +17,10 @@ function applyKakaoParams(url: URL, preference: RoutePreference): void {
       url.searchParams.set('priority', 'RECOMMEND');
       url.searchParams.set('avoid', 'toll');
       break;
+    case 'HIGHWAY_FIRST':
+      url.searchParams.set('priority', 'RECOMMEND');
+      url.searchParams.set('roadevent', '2');
+      break;
     case 'RECOMMENDED':
     default:
       url.searchParams.set('priority', 'RECOMMEND');
@@ -28,6 +33,7 @@ export async function fetchKakaoRoute(
   destination: LatLng,
   preference: RoutePreference,
   config: AppConfig,
+  waypoints?: WaypointInput[],
 ): Promise<NormalizedRoute> {
   if (!config.kakaoRestApiKey) {
     throw new ProviderRequestError({
@@ -40,6 +46,13 @@ export async function fetchKakaoRoute(
   const url = new URL('https://apis-navi.kakaomobility.com/v1/directions');
   url.searchParams.set('origin', `${origin.lng},${origin.lat}`);
   url.searchParams.set('destination', `${destination.lng},${destination.lat}`);
+  if (waypoints && waypoints.length > 0) {
+    const encoded = waypoints
+      .slice(0, 3)
+      .map((w) => (w.name ? `${w.lng},${w.lat},name=${w.name.replace(/[|,]/g, ' ')}` : `${w.lng},${w.lat}`))
+      .join('|');
+    url.searchParams.set('waypoints', encoded);
+  }
   applyKakaoParams(url, preference);
 
   const raw = await fetchJsonWithTimeout(

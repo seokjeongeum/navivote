@@ -2,9 +2,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bearingDeg,
+  buildTrafficColoredSegments,
   computeCumulativeDistances,
+  computeDynamicDriveZoom,
   computeSolarElevationDeg,
+  evaluateSafetyAlerts,
   haversineDistanceM,
+  inferKoreanRoadSpeedLimitKmh,
   NavigationTracker,
   normalizeKakaoRoute,
   normalizeNaverRoute,
@@ -17,6 +21,7 @@ import {
   type LatLng,
   type NormalizedRoute,
   type ProviderLaneObservation,
+  type SafetyAlertItem,
 } from '../src/index';
 
 /** Moves a lat/lng point by northMeters and eastMeters (local flat approximation for test fixtures). */
@@ -863,5 +868,104 @@ describe('astronomical solar elevation auto day/night (zero hardcoded hours)', (
     const summerEvening = new Date('2026-06-21T10:00:00Z');
     assert.ok(computeSolarElevationDeg(dongtanLat, dongtanLng, summerEvening) > 4);
     assert.equal(resolveAutoDayNight(dongtanLat, dongtanLng, summerEvening, false), 'day');
+  });
+});
+
+describe('Phase 11 parity helpers: traffic segments, dynamic zoom, and safety alerts', () => {
+  it('slices route polyline by trafficSegments and computes speed/turn dynamic zoom', () => {
+    const pts = [
+      ORIGIN,
+      offsetPoint(ORIGIN, 500, 0),
+      offsetPoint(ORIGIN, 1000, 0),
+    ];
+    const cum = computeCumulativeDistances(pts);
+    const route: NormalizedRoute = {
+      provider: 'tmap',
+      preference: 'HIGHWAY_FIRST',
+      fetchedAt: 1000,
+      summary: { totalDistanceM: 1000, totalDurationSec: 120, tollFareKrw: 1000 },
+      polyline: pts,
+      cumulativeDistancesM: cum,
+      steps: [],
+      trafficSegments: [
+        { startRatio: 0, endRatio: 0.4, level: 'SMOOTH', speedKmh: 65 },
+        { startRatio: 0.4, endRatio: 0.75, level: 'SLOW', speedKmh: 28 },
+        { startRatio: 0.75, endRatio: 1, level: 'CONGESTED', speedKmh: 12 },
+      ],
+    };
+
+    const colored = buildTrafficColoredSegments(route);
+    assert.equal(colored.length, 3);
+    assert.equal(colored[0].level, 'SMOOTH');
+    assert.equal(colored[1].level, 'SLOW');
+    assert.equal(colored[2].level, 'CONGESTED');
+    assert.ok(colored[0].coordinates.length >= 2);
+
+    const turnZoom = computeDynamicDriveZoom(45, 120, true);
+    const highwayZoom = computeDynamicDriveZoom(105, 1200, true);
+    assert.ok(turnZoom > highwayZoom + 1.5);
+  });
+
+  it('infers Korean road speed limits and detects forward cameras, school zones, and overspeed', () => {
+    assert.equal(inferKoreanRoadSpeedLimitKmh('경부고속도로'), 100);
+    assert.equal(inferKoreanRoadSpeedLimitKmh('용인서울고속도로'), 100);
+    assert.equal(inferKoreanRoadSpeedLimitKmh('올림픽대로'), 80);
+    assert.equal(inferKoreanRoadSpeedLimitKmh('양재대로'), 60);
+    assert.equal(inferKoreanRoadSpeedLimitKmh('신동로'), 50);
+
+    const alerts: SafetyAlertItem[] = [
+      {
+        id: 'cam-ahead',
+        type: 'CAMERA_SIGNAL_SPEED',
+        location: offsetPoint(ORIGIN, 270, 0),
+        speedLimitKmh: 50,
+        name: '신호·과속 단속',
+        source: 'OSM_OVERPASS',
+      },
+      {
+        id: 'cam-behind',
+        type: 'CAMERA_SPEED',
+        location: offsetPoint(ORIGIN, -200, 0),
+        speedLimitKmh: 30,
+        name: '후방 단속',
+        source: 'OSM_OVERPASS',
+      },
+      {
+        id: 'school-ahead',
+        type: 'SCHOOL_ZONE',
+        location: offsetPoint(ORIGIN, 110, 10),
+        speedLimitKmh: 30,
+        name: '화성신동초등학교',
+        source: 'KAKAO_SC4',
+      },
+    ];
+
+    // Driving north at 46 km/h inside 150m school zone -> limit drops to 30, HIGH overspeed!
+    const evalSchool = evaluateSafetyAlerts({
+      position: ORIGIN,
+      headingDeg: 0,
+      speedKmh: 46,
+      roadName: '양재대로',
+      alerts,
+    });
+    assert.equal(evalSchool.inSchoolZone, true);
+    assert.equal(evalSchool.speedLimitKmh, 30);
+    assert.equal(evalSchool.limitSource, 'SCHOOL_ZONE');
+    assert.equal(evalSchool.overspeedLevel, 'HIGH');
+    assert.equal(evalSchool.upcomingCamera?.item.id, 'cam-ahead');
+
+    // Driving north past school zone at 56 km/h approaching 50 km/h camera -> MILD overspeed
+    const evalCam = evaluateSafetyAlerts({
+      position: offsetPoint(ORIGIN, 50, 0),
+      headingDeg: 0,
+      speedKmh: 56,
+      roadName: '양재대로',
+      alerts: [alerts[0], alerts[1]],
+    });
+    assert.equal(evalCam.inSchoolZone, false);
+    assert.equal(evalCam.speedLimitKmh, 50);
+    assert.equal(evalCam.limitSource, 'CAMERA');
+    assert.equal(evalCam.overspeedLevel, 'MILD');
+    assert.equal(evalCam.upcomingCamera?.item.id, 'cam-ahead');
   });
 });

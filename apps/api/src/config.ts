@@ -9,6 +9,7 @@ export interface AppConfig {
   naverClientId: string;
   naverClientSecret: string;
   kakaoRestApiKey: string;
+  dataGoKrApiKey: string;
   tmapDailyLimit: number;
   naverDailyLimit: number;
   kakaoDailyLimit: number;
@@ -38,6 +39,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     naverClientId: env.NAVER_CLIENT_ID?.trim() ?? '',
     naverClientSecret: env.NAVER_CLIENT_SECRET?.trim() ?? '',
     kakaoRestApiKey: env.KAKAO_REST_API_KEY?.trim() ?? '',
+    dataGoKrApiKey: env.DATA_GO_KR_API_KEY?.trim() ?? '',
     tmapDailyLimit: parsePositiveInt(env.TMAP_DAILY_LIMIT, 1_000),
     naverDailyLimit: parsePositiveInt(env.NAVER_DAILY_LIMIT, 5_000),
     kakaoDailyLimit: parsePositiveInt(env.KAKAO_DAILY_LIMIT, 5_000),

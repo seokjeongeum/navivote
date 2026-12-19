@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tieBreakerPolicy: 'FASTEST_ETA',
   priorityOrder: [...DEFAULT_PRIORITY_ORDER],
   ttsEnabled: true,
+  soundEffectsEnabled: true,
   themeMode: 'auto',
   apiBaseUrl: '',
 };
@@ -109,6 +110,17 @@ export function pushRecent(place: Omit<RecentPlace, 'visitedAt'>): RecentPlace[]
   const next = [{ ...place, visitedAt: Date.now() }, ...existing].slice(0, 10);
   safeWrite(KEYS.recents, next);
   return next;
+}
+
+export function removeRecent(id: string): RecentPlace[] {
+  const next = loadRecents().filter((r) => r.id !== id);
+  safeWrite(KEYS.recents, next);
+  return next;
+}
+
+export function clearRecents(): RecentPlace[] {
+  safeWrite(KEYS.recents, []);
+  return [];
 }
 
 export function loadVoteLog(): VoteLogEntry[] {

@@ -1,4 +1,10 @@
-import type { ConsensusStatus, ProviderId, RoutePreference, TieBreakReason } from '@navivote/consensus';
+import type {
+  ConsensusStatus,
+  NearbyPoiCategory,
+  ProviderId,
+  RoutePreference,
+  TieBreakReason,
+} from '@navivote/consensus';
 
 export const PROVIDER_COLOR: Record<ProviderId, string> = {
   tmap: '#3b82f6',
@@ -10,6 +16,14 @@ export const PREFERENCE_LABEL_KO: Record<RoutePreference, string> = {
   RECOMMENDED: '추천',
   FASTEST: '최단시간',
   TOLL_FREE: '무료도로',
+  HIGHWAY_FIRST: '고속도로',
+};
+
+export const NEARBY_CATEGORY_LABEL_KO: Record<NearbyPoiCategory, string> = {
+  gas: '주유소',
+  ev: '전기차',
+  parking: '주차장',
+  rest: '휴게소',
 };
 
 export const STATUS_LABEL_KO: Record<ConsensusStatus, string> = {

@@ -1,4 +1,12 @@
-import type { LatLng, NormalizedRoute, ProviderId } from '@navivote/consensus';
+import {
+  buildTrafficColoredSegments,
+  computeDynamicDriveZoom,
+  type LatLng,
+  type NormalizedRoute,
+  type ProviderId,
+  type SafetyAlertItem,
+  type WaypointInput,
+} from '@navivote/consensus';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -9,6 +17,11 @@ import { PROVIDER_COLOR } from '../services/format';
 // Explicitly configure worker URL so Vite dev & production builds resolve the MapLibre v6 worker cleanly
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
+const VECTOR_STYLE_DAY = 'https://tiles.openfreemap.org/styles/liberty';
+const VECTOR_STYLE_NIGHT = 'https://tiles.openfreemap.org/styles/dark';
+
+type RenderMode = 'vector' | 'raster' | 'svg';
+
 interface MapCanvasProps {
   routes: NormalizedRoute[];
   winningProvider?: ProviderId | null;
@@ -17,6 +30,11 @@ interface MapCanvasProps {
   vehicleHeadingDeg?: number;
   origin?: LatLng | null;
   destination?: LatLng | null;
+  waypoints?: WaypointInput[];
+  safetyAlerts?: SafetyAlertItem[];
+  speedKmh?: number;
+  distanceToTurnM?: number | null;
+  trafficColorRoute?: boolean;
   pinDropEnabled?: boolean;
   onPinDrop?: (point: LatLng) => void;
   height?: string | number;
@@ -30,10 +48,69 @@ interface MapCanvasProps {
   fullBleed?: boolean;
   badgeTopOffsetPx?: number;
   theme?: 'day' | 'night';
+  hideMapBadge?: boolean;
 }
 
 const DEFAULT_CENTER: LatLng = { lat: 37.49795, lng: 127.02763 };
 const FALLBACK_BOUNDS_PAD = 0.008;
+
+const TRAFFIC_COLOR_MAP: Record<string, string> = {
+  SMOOTH: '#22c55e',
+  SLOW: '#f59e0b',
+  CONGESTED: '#ef4444',
+  BLOCKED: '#991b1b',
+};
+
+function createRasterStyle(theme: 'day' | 'night'): maplibregl.StyleSpecification {
+  return {
+    version: 8,
+    sources: {
+      osm: {
+        type: 'raster',
+        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        tileSize: 256,
+        attribution: '&copy; OpenStreetMap contributors',
+      },
+    },
+    layers: [
+      {
+        id: 'osm-tiles',
+        type: 'raster',
+        source: 'osm',
+        minzoom: 0,
+        maxzoom: 19,
+        paint: {
+          'raster-brightness-max': theme === 'day' ? 1.0 : 0.58,
+          'raster-brightness-min': theme === 'day' ? 0.0 : 0.04,
+          'raster-saturation': theme === 'day' ? 0.0 : -0.55,
+          'raster-contrast': theme === 'day' ? 0.05 : 0.18,
+        },
+      },
+    ],
+  };
+}
+
+function createChevronImageData(): { width: number; height: number; data: Uint8Array } | null {
+  if (typeof document === 'undefined') return null;
+  const size = 18;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(5, 4);
+  ctx.lineTo(13, 9);
+  ctx.lineTo(5, 14);
+  ctx.stroke();
+  const img = ctx.getImageData(0, 0, size, size);
+  return { width: size, height: size, data: new Uint8Array(img.data.buffer) };
+}
 
 function collectBoundsPoints(props: MapCanvasProps): LatLng[] {
   const pts: LatLng[] = [];
@@ -42,6 +119,9 @@ function collectBoundsPoints(props: MapCanvasProps): LatLng[] {
   }
   if (props.origin) pts.push(props.origin);
   if (props.destination) pts.push(props.destination);
+  if (props.waypoints) {
+    for (const wp of props.waypoints) pts.push({ lat: wp.lat, lng: wp.lng });
+  }
   if (props.decisionPoint) pts.push(props.decisionPoint);
   if (props.vehiclePosition) pts.push(props.vehiclePosition);
   return pts;
@@ -68,6 +148,39 @@ function buildRoutesGeoJson(
   };
 }
 
+function buildTrafficGeoJson(
+  routes: NormalizedRoute[],
+  winningProvider: ProviderId | null | undefined,
+  enabled: boolean,
+) {
+  if (!enabled) {
+    return { type: 'FeatureCollection' as const, features: [] };
+  }
+  const winner =
+    routes.find((r) => r.provider === winningProvider) ?? (routes.length === 1 ? routes[0] : null);
+  if (!winner || !winner.trafficSegments || winner.trafficSegments.length === 0) {
+    return { type: 'FeatureCollection' as const, features: [] };
+  }
+  const fallbackColor = PROVIDER_COLOR[winner.provider];
+  const segments = buildTrafficColoredSegments(winner);
+  return {
+    type: 'FeatureCollection' as const,
+    features: segments
+      .filter((seg) => seg.coordinates.length >= 2)
+      .map((seg) => ({
+        type: 'Feature' as const,
+        properties: {
+          level: seg.level,
+          color: TRAFFIC_COLOR_MAP[seg.level] ?? fallbackColor,
+        },
+        geometry: {
+          type: 'LineString' as const,
+          coordinates: seg.coordinates.map((p) => [p.lng, p.lat]),
+        },
+      })),
+  };
+}
+
 function SvgFallbackMap({
   routes,
   winningProvider,
@@ -76,6 +189,8 @@ function SvgFallbackMap({
   vehicleHeadingDeg = 0,
   origin,
   destination,
+  waypoints = [],
+  safetyAlerts = [],
   pinDropEnabled,
   onPinDrop,
   height,
@@ -96,6 +211,7 @@ function SvgFallbackMap({
       vehiclePosition,
       origin,
       destination,
+      waypoints,
     });
     if (pts.length === 0) {
       return {
@@ -125,7 +241,7 @@ function SvgFallbackMap({
       minLng: minLng - extraLng,
       maxLng: maxLng + extraLng,
     };
-  }, [routes, winningProvider, decisionPoint, vehiclePosition, origin, destination]);
+  }, [routes, winningProvider, decisionPoint, vehiclePosition, origin, destination, waypoints]);
 
   const project = (pt: LatLng) => {
     const x =
@@ -156,12 +272,14 @@ function SvgFallbackMap({
     });
   };
 
-  // Draw non-winning routes first so winning corridor sits on top
   const orderedRoutes = [...routes].sort((a, b) => {
     if (a.provider === winningProvider) return 1;
     if (b.provider === winningProvider) return -1;
     return 0;
   });
+
+  const winnerRoute = routes.find((r) => r.provider === winningProvider);
+  const trafficSegs = winnerRoute ? buildTrafficColoredSegments(winnerRoute) : [];
 
   return (
     <div
@@ -185,7 +303,7 @@ function SvgFallbackMap({
           className="pill"
           style={{ cursor: 'pointer' }}
           onClick={onRetryTiles}
-          aria-label="OSM 지도 다시 시도"
+          aria-label="3D 벡터 지도 다시 시도"
         >
           <RotateCcw size={12} /> 재시도
         </button>
@@ -207,7 +325,7 @@ function SvgFallbackMap({
             <path
               d="M 32 0 L 0 0 0 32"
               fill="none"
-              stroke="rgba(148,163,184,0.1)"
+              stroke="rgba(148,163,184,0.12)"
               strokeWidth="1"
             />
           </pattern>
@@ -239,12 +357,69 @@ function SvgFallbackMap({
                 d={d}
                 fill="none"
                 stroke={PROVIDER_COLOR[route.provider]}
-                strokeOpacity={isWinner ? 1 : 0.65}
+                strokeOpacity={isWinner ? 0.95 : 0.65}
                 strokeWidth={isWinner ? 5.5 : 3.2}
                 strokeDasharray={isWinner ? undefined : '7 5'}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
+            </g>
+          );
+        })}
+
+        {trafficSegs.map((seg, idx) => {
+          const d = seg.coordinates
+            .map((pt, i) => {
+              const p = project(pt);
+              return `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+            })
+            .join(' ');
+          return (
+            <path
+              key={idx}
+              d={d}
+              fill="none"
+              stroke={TRAFFIC_COLOR_MAP[seg.level] ?? '#38bdf8'}
+              strokeWidth={5.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          );
+        })}
+
+        {waypoints.map((wp, idx) => {
+          const p = project(wp);
+          return (
+            <g key={`wp-${idx}`} transform={`translate(${p.x}, ${p.y})`}>
+              <circle r={8} fill="#6366f1" stroke="#ffffff" strokeWidth={2} />
+              <text x={0} y={3.5} textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="800">
+                {idx + 1}
+              </text>
+            </g>
+          );
+        })}
+
+        {safetyAlerts.slice(0, 8).map((alert) => {
+          const p = project(alert.location);
+          const isSchool = alert.type === 'SCHOOL_ZONE';
+          return (
+            <g key={alert.id} transform={`translate(${p.x}, ${p.y})`}>
+              <circle
+                r={7}
+                fill={isSchool ? '#facc15' : '#ffffff'}
+                stroke={isSchool ? '#a16207' : '#ef4444'}
+                strokeWidth={2}
+              />
+              <text
+                x={0}
+                y={3}
+                textAnchor="middle"
+                fill="#0f172a"
+                fontSize="8"
+                fontWeight="800"
+              >
+                {alert.speedLimitKmh}
+              </text>
             </g>
           );
         })}
@@ -258,7 +433,7 @@ function SvgFallbackMap({
                 x={0}
                 y={-12}
                 textAnchor="middle"
-                fill="#cbd5e1"
+                fill={theme === 'day' ? '#1e293b' : '#cbd5e1'}
                 fontSize="11"
                 fontWeight="700"
               >
@@ -277,7 +452,7 @@ function SvgFallbackMap({
                 x={0}
                 y={-13}
                 textAnchor="middle"
-                fill="#fecdd3"
+                fill={theme === 'day' ? '#be123c' : '#fecdd3'}
                 fontSize="11"
                 fontWeight="700"
               >
@@ -317,10 +492,10 @@ function SvgFallbackMap({
         <div
           style={{
             position: 'absolute',
-            bottom: 8,
+            top: 8,
             left: 8,
             fontSize: 11,
-            background: 'rgba(9,14,26,0.8)',
+            background: 'rgba(9,14,26,0.82)',
             padding: '4px 8px',
             borderRadius: 999,
             border: '1px solid var(--border)',
@@ -343,6 +518,11 @@ export function MapCanvas(props: MapCanvasProps) {
     vehicleHeadingDeg = 0,
     origin,
     destination,
+    waypoints = [],
+    safetyAlerts = [],
+    speedKmh,
+    distanceToTurnM = null,
+    trafficColorRoute = true,
     pinDropEnabled = false,
     onPinDrop,
     height = '260px',
@@ -356,6 +536,7 @@ export function MapCanvas(props: MapCanvasProps) {
     fullBleed = false,
     badgeTopOffsetPx = 338,
     theme = 'night',
+    hideMapBadge = false,
   } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -366,141 +547,274 @@ export function MapCanvas(props: MapCanvasProps) {
     dp?: maplibregl.Marker;
     vehicle?: maplibregl.Marker;
   }>({});
+  const dynamicMarkersRef = useRef<maplibregl.Marker[]>([]);
+
+  // Latest prop refs for style.load callbacks
+  const routesRef = useRef(routes);
+  const winningProviderRef = useRef(winningProvider);
+  const trafficColorRouteRef = useRef(trafficColorRoute);
+  const themeRef = useRef(theme);
   const onPinDropRef = useRef(onPinDrop);
   const pinDropEnabledRef = useRef(pinDropEnabled);
   const onUserPanRef = useRef(onUserPan);
+  const lastAppliedVectorThemeRef = useRef<'day' | 'night'>(theme);
+
+  routesRef.current = routes;
+  winningProviderRef.current = winningProvider;
+  trafficColorRouteRef.current = trafficColorRoute;
+  themeRef.current = theme;
   onPinDropRef.current = onPinDrop;
   pinDropEnabledRef.current = pinDropEnabled;
   onUserPanRef.current = onUserPan;
 
-  const [useFallback, setUseFallback] = useState(false);
+  const [renderMode, setRenderMode] = useState<RenderMode>('vector');
   const [fallbackReason, setFallbackReason] = useState('');
   const [retryToken, setRetryToken] = useState(0);
-  const [tilesLoaded, setTilesLoaded] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
 
-  // Initialize MapLibre GL map once (re-attempted when retryToken increments)
+  // Add/update custom vector/traffic/3D-building layers safely on every style.load
+  const syncStyleLayers = (map: maplibregl.Map, mode: RenderMode) => {
+    const activeTheme = themeRef.current;
+
+    // Inject 3D buildings into dark OpenFreeMap style (liberty already includes building-3d)
+    if (
+      mode === 'vector' &&
+      activeTheme === 'night' &&
+      !map.getLayer('building-3d') &&
+      map.getSource('openmaptiles')
+    ) {
+      try {
+        const layers = map.getStyle()?.layers ?? [];
+        const firstSymbolId = layers.find((l) => l.type === 'symbol')?.id;
+        map.addLayer(
+          {
+            id: 'building-3d',
+            type: 'fill-extrusion',
+            source: 'openmaptiles',
+            'source-layer': 'building',
+            minzoom: 14,
+            paint: {
+              'fill-extrusion-color': [
+                'interpolate',
+                ['linear'],
+                ['coalesce', ['get', 'render_height'], 12],
+                0,
+                '#1e293b',
+                40,
+                '#334155',
+                120,
+                '#475569',
+              ],
+              'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 14],
+              'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+              'fill-extrusion-opacity': 0.72,
+            },
+          },
+          firstSymbolId,
+        );
+      } catch {
+        // Ignore if style schema lacks openmaptiles building source-layer
+      }
+    }
+
+    // Register chevron image for directional arrows along winning route
+    if (!map.hasImage('nv-chevron')) {
+      const chevron = createChevronImageData();
+      if (chevron) {
+        try {
+          map.addImage('nv-chevron', chevron);
+        } catch {
+          // Ignore duplicate addImage race
+        }
+      }
+    }
+
+    const routesData = buildRoutesGeoJson(routesRef.current, winningProviderRef.current);
+    const trafficData = buildTrafficGeoJson(
+      routesRef.current,
+      winningProviderRef.current,
+      trafficColorRouteRef.current,
+    );
+
+    if (!map.getSource('routes')) {
+      map.addSource('routes', { type: 'geojson', data: routesData });
+      map.addLayer({
+        id: 'routes-other',
+        type: 'line',
+        source: 'routes',
+        filter: ['==', ['get', 'isWinner'], 0],
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 4,
+          'line-opacity': 0.65,
+          'line-dasharray': [2, 1.4],
+        },
+      });
+      map.addLayer({
+        id: 'routes-winner-glow',
+        type: 'line',
+        source: 'routes',
+        filter: ['==', ['get', 'isWinner'], 1],
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 15,
+          'line-opacity': 0.22,
+        },
+      });
+      map.addLayer({
+        id: 'routes-winner-casing',
+        type: 'line',
+        source: 'routes',
+        filter: ['==', ['get', 'isWinner'], 1],
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': activeTheme === 'day' ? '#ffffff' : '#0f172a',
+          'line-width': 10.5,
+          'line-opacity': 0.9,
+        },
+      });
+      map.addLayer({
+        id: 'routes-winner',
+        type: 'line',
+        source: 'routes',
+        filter: ['==', ['get', 'isWinner'], 1],
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 7,
+          'line-opacity': 0.98,
+        },
+      });
+    } else {
+      (map.getSource('routes') as maplibregl.GeoJSONSource).setData(routesData);
+    }
+
+    if (!map.getSource('routes-traffic')) {
+      map.addSource('routes-traffic', { type: 'geojson', data: trafficData });
+      map.addLayer({
+        id: 'routes-traffic-line',
+        type: 'line',
+        source: 'routes-traffic',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 7,
+          'line-opacity': 0.98,
+        },
+      });
+    } else {
+      (map.getSource('routes-traffic') as maplibregl.GeoJSONSource).setData(trafficData);
+    }
+
+    if (!map.getLayer('routes-winner-arrows') && map.hasImage('nv-chevron')) {
+      try {
+        map.addLayer({
+          id: 'routes-winner-arrows',
+          type: 'symbol',
+          source: 'routes',
+          filter: ['==', ['get', 'isWinner'], 1],
+          layout: {
+            'symbol-placement': 'line',
+            'symbol-spacing': 56,
+            'icon-image': 'nv-chevron',
+            'icon-size': 0.72,
+            'icon-rotation-alignment': 'map',
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true,
+          },
+          paint: {
+            'icon-opacity': 0.92,
+          },
+        });
+      } catch {
+        // Ignore symbol placement failure on unsupported styles
+      }
+    }
+  };
+
+  // Initialize MapLibre GL map (re-initializes when renderMode degrades vector -> raster or retryToken changes)
   useEffect(() => {
-    if (useFallback || !containerRef.current) return;
+    if (renderMode === 'svg' || !containerRef.current) return;
 
     let errorCount = 0;
-    let loadedAnyTile = false;
+    let loadedAny = false;
     let disposed = false;
     let map: maplibregl.Map | null = null;
+    setMapReady(false);
 
-    const triggerFallback = (reason: string) => {
+    const degrade = (reason: string, forceSvg = false) => {
       if (disposed) return;
-      setFallbackReason(reason);
-      setUseFallback(true);
+      if (forceSvg || renderMode === 'raster') {
+        setFallbackReason(reason);
+        setRenderMode('svg');
+      } else {
+        setFallbackReason(reason);
+        setRenderMode('raster');
+      }
     };
+
+    const initialStyle =
+      renderMode === 'vector'
+        ? themeRef.current === 'day'
+          ? VECTOR_STYLE_DAY
+          : VECTOR_STYLE_NIGHT
+        : createRasterStyle(themeRef.current);
+    lastAppliedVectorThemeRef.current = themeRef.current;
 
     try {
       map = new maplibregl.Map({
         container: containerRef.current,
-        style: {
-          version: 8,
-          sources: {
-            osm: {
-              type: 'raster',
-              tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-              tileSize: 256,
-              attribution: '&copy; OpenStreetMap contributors',
-            },
-          },
-          layers: [
-            {
-              id: 'osm-tiles',
-              type: 'raster',
-              source: 'osm',
-              minzoom: 0,
-              maxzoom: 19,
-              paint: {
-                'raster-brightness-max': theme === 'day' ? 1.0 : 0.58,
-                'raster-brightness-min': theme === 'day' ? 0.0 : 0.04,
-                'raster-saturation': theme === 'day' ? 0.0 : -0.55,
-                'raster-contrast': theme === 'day' ? 0.05 : 0.18,
-              },
-            },
-          ],
-        },
+        style: initialStyle,
         center: [
-          origin?.lng ?? DEFAULT_CENTER.lng,
-          origin?.lat ?? DEFAULT_CENTER.lat,
+          vehiclePosition?.lng ?? origin?.lng ?? DEFAULT_CENTER.lng,
+          vehiclePosition?.lat ?? origin?.lat ?? DEFAULT_CENTER.lat,
         ],
-        zoom: 12,
+        zoom: followVehicle ? 15.6 : 12.5,
         pitch: pitchDeg,
         maxPitch,
         attributionControl: { compact: true },
       });
     } catch {
-      triggerFallback('WebGL 지도를 초기화할 수 없어 SVG 폴백으로 전환했습니다.');
+      degrade('WebGL 지도를 초기화할 수 없어 SVG 폴백으로 전환했습니다.', true);
       return;
     }
 
     mapRef.current = map;
 
-    map.on('load', () => {
+    map.on('style.load', () => {
       if (disposed || !map) return;
-      if (!map.getSource('routes')) {
-        map.addSource('routes', {
-          type: 'geojson',
-          data: buildRoutesGeoJson(routes, winningProvider),
-        });
-        map.addLayer({
-          id: 'routes-other',
-          type: 'line',
-          source: 'routes',
-          filter: ['==', ['get', 'isWinner'], 0],
-          layout: { 'line-join': 'round', 'line-cap': 'round' },
-          paint: {
-            'line-color': ['get', 'color'],
-            'line-width': 4,
-            'line-opacity': 0.72,
-            'line-dasharray': [2, 1.4],
-          },
-        });
-        map.addLayer({
-          id: 'routes-winner-glow',
-          type: 'line',
-          source: 'routes',
-          filter: ['==', ['get', 'isWinner'], 1],
-          layout: { 'line-join': 'round', 'line-cap': 'round' },
-          paint: {
-            'line-color': ['get', 'color'],
-            'line-width': 13,
-            'line-opacity': 0.25,
-          },
-        });
-        map.addLayer({
-          id: 'routes-winner',
-          type: 'line',
-          source: 'routes',
-          filter: ['==', ['get', 'isWinner'], 1],
-          layout: { 'line-join': 'round', 'line-cap': 'round' },
-          paint: {
-            'line-color': ['get', 'color'],
-            'line-width': 6,
-            'line-opacity': 0.98,
-          },
-        });
-      }
+      loadedAny = true;
+      setMapReady(true);
+      syncStyleLayers(map, renderMode);
     });
 
     map.on('data', (e) => {
-      if (e.dataType === 'source' && e.sourceId === 'osm' && e.isSourceLoaded) {
-        loadedAnyTile = true;
-        setTilesLoaded(true);
+      if (e.dataType === 'source' && e.isSourceLoaded) {
+        if (renderMode === 'raster' && e.sourceId === 'osm') {
+          loadedAny = true;
+          setMapReady(true);
+        } else if (renderMode === 'vector' && e.sourceId !== 'routes' && e.sourceId !== 'routes-traffic') {
+          loadedAny = true;
+          setMapReady(true);
+        }
       }
     });
 
     map.on('error', (evt) => {
       const msg = evt?.error?.message ?? '';
       if (/worker/i.test(msg)) {
-        triggerFallback('지도 워커 초기화 실패로 SVG 폴백 지도로 전환했습니다.');
+        degrade('지도 워커 초기화 실패로 SVG 폴백 지도로 전환했습니다.', true);
         return;
       }
       errorCount += 1;
-      if (errorCount >= 3 && !loadedAnyTile) {
-        triggerFallback('타일 서버 연결 실패로 SVG 폴백 지도로 전환했습니다.');
+      if (errorCount >= 3 && !loadedAny) {
+        degrade(
+          renderMode === 'vector'
+            ? '3D 벡터 스타일 연결 실패로 OSM 래스터 지도로 폴백했습니다.'
+            : '타일 서버 연결 실패로 SVG 폴백 지도로 전환했습니다.',
+        );
       }
     });
 
@@ -517,44 +831,50 @@ export function MapCanvas(props: MapCanvasProps) {
     });
 
     const timeout = window.setTimeout(() => {
-      if (!loadedAnyTile) {
-        triggerFallback('지도 타일 응답 지연으로 SVG 폴백 지도로 전환했습니다.');
+      if (!loadedAny) {
+        degrade(
+          renderMode === 'vector'
+            ? '3D 벡터 타일 응답 지연으로 OSM 래스터 지도로 폴백했습니다.'
+            : '지도 타일 응답 지연으로 SVG 폴백 지도로 전환했습니다.',
+        );
       }
-    }, 4500);
+    }, renderMode === 'vector' ? 6000 : 4500);
 
     return () => {
       disposed = true;
       window.clearTimeout(timeout);
       Object.values(markersRef.current).forEach((m) => m?.remove());
       markersRef.current = {};
+      dynamicMarkersRef.current.forEach((m) => m.remove());
+      dynamicMarkersRef.current = [];
       map?.remove();
       mapRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [useFallback, retryToken]);
+  }, [renderMode, retryToken]);
 
-  // Sync GeoJSON routes & markers whenever props update
+  // Switch OpenFreeMap day/night vector style cleanly when theme changes
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || useFallback) return;
+    if (!map || renderMode === 'svg') return;
+    if (renderMode === 'vector' && lastAppliedVectorThemeRef.current !== theme) {
+      lastAppliedVectorThemeRef.current = theme;
+      map.setStyle(theme === 'day' ? VECTOR_STYLE_DAY : VECTOR_STYLE_NIGHT);
+    } else if (renderMode === 'raster' && map.isStyleLoaded() && map.getLayer('osm-tiles')) {
+      map.setPaintProperty('osm-tiles', 'raster-brightness-max', theme === 'day' ? 1.0 : 0.58);
+      map.setPaintProperty('osm-tiles', 'raster-brightness-min', theme === 'day' ? 0.0 : 0.04);
+      map.setPaintProperty('osm-tiles', 'raster-saturation', theme === 'day' ? 0.0 : -0.55);
+      map.setPaintProperty('osm-tiles', 'raster-contrast', theme === 'day' ? 0.05 : 0.18);
+    }
+  }, [theme, renderMode]);
 
-    const updateSource = () => {
-      const src = map.getSource('routes') as maplibregl.GeoJSONSource | undefined;
-      if (src) {
-        src.setData(buildRoutesGeoJson(routes, winningProvider));
-      }
-    };
+  // Sync GeoJSON routes, traffic overlay, waypoints, safety markers, and camera
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || renderMode === 'svg') return;
 
     if (map.isStyleLoaded()) {
-      updateSource();
-      if (map.getLayer('osm-tiles')) {
-        map.setPaintProperty('osm-tiles', 'raster-brightness-max', theme === 'day' ? 1.0 : 0.58);
-        map.setPaintProperty('osm-tiles', 'raster-brightness-min', theme === 'day' ? 0.0 : 0.04);
-        map.setPaintProperty('osm-tiles', 'raster-saturation', theme === 'day' ? 0.0 : -0.55);
-        map.setPaintProperty('osm-tiles', 'raster-contrast', theme === 'day' ? 0.05 : 0.18);
-      }
-    } else {
-      map.once('load', updateSource);
+      syncStyleLayers(map, renderMode);
     }
 
     const ensureMarker = (
@@ -594,39 +914,84 @@ export function MapCanvas(props: MapCanvasProps) {
       decisionPoint,
       '<div style="width:20px;height:20px;border-radius:999px;background:rgba(56,189,248,.22);border:2px solid #38bdf8;display:flex;align-items:center;justify-content:center"><div style="width:6px;height:6px;border-radius:999px;background:#e0f2fe"></div></div>',
     );
+    const arrowRotation = courseUp ? 0 : vehicleHeadingDeg;
     ensureMarker(
       'vehicle',
       vehiclePosition,
-      `<div style="transform:rotate(${vehicleHeadingDeg}deg);width:24px;height:24px;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 1px 4px rgba(0,0,0,.8))"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M12 2L20 21L12 16L4 21Z" fill="#ffffff" stroke="#0f172a" stroke-width="1.6"/></svg></div>`,
+      `<div style="transform:rotate(${arrowRotation}deg);width:34px;height:34px;border-radius:999px;background:rgba(255,255,255,0.92);border:2.5px solid #2563eb;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(15,23,42,0.55)"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M12 3L19 20L12 16L5 20Z" fill="#2563eb" stroke="#0f172a" stroke-width="1.2"/></svg></div>`,
     );
 
+    // Refresh waypoint & safety alert markers
+    dynamicMarkersRef.current.forEach((m) => m.remove());
+    dynamicMarkersRef.current = [];
+
+    waypoints.forEach((wp, idx) => {
+      const el = document.createElement('div');
+      el.innerHTML = `<div style="width:22px;height:22px;border-radius:999px;background:#4f46e5;color:#fff;font-size:11px;font-weight:800;border:2px solid #fff;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.45)">${idx + 1}</div>`;
+      dynamicMarkersRef.current.push(
+        new maplibregl.Marker({ element: el }).setLngLat([wp.lng, wp.lat]).addTo(map),
+      );
+    });
+
+    safetyAlerts.slice(0, 12).forEach((alert) => {
+      const el = document.createElement('div');
+      const isSchool = alert.type === 'SCHOOL_ZONE';
+      el.innerHTML = isSchool
+        ? `<div title="${alert.name}" style="width:24px;height:24px;border-radius:6px;background:#facc15;color:#0f172a;font-size:10px;font-weight:900;border:2px solid #a16207;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.4)">${alert.speedLimitKmh}</div>`
+        : `<div title="${alert.name}" style="width:24px;height:24px;border-radius:999px;background:#ffffff;color:#0f172a;font-size:10px;font-weight:900;border:3px solid #ef4444;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.45)">${alert.speedLimitKmh}</div>`;
+      dynamicMarkersRef.current.push(
+        new maplibregl.Marker({ element: el })
+          .setLngLat([alert.location.lng, alert.location.lat])
+          .addTo(map),
+      );
+    });
+
     if (followVehicle && vehiclePosition) {
+      const dynamicZoom = computeDynamicDriveZoom(
+        typeof speedKmh === 'number' ? speedKmh : 45,
+        distanceToTurnM,
+        pitchDeg > 0,
+      );
       map.easeTo({
         center: [vehiclePosition.lng, vehiclePosition.lat],
-        zoom: Math.max(map.getZoom(), courseUp ? 15.2 : 14.3),
+        zoom: dynamicZoom,
         pitch: pitchDeg,
         bearing: courseUp ? vehicleHeadingDeg : 0,
         padding: followPadding ?? { top: 0, bottom: 0, left: 0, right: 0 },
         duration: 500,
       });
     } else if (!followVehicle && routes.length > 0 && recenterNonce === 0) {
-      // Keep user's panned view when followVehicle is turned off
-      const pts = collectBoundsPoints({ routes, origin, destination, decisionPoint, vehiclePosition });
+      const pts = collectBoundsPoints({
+        routes,
+        origin,
+        destination,
+        waypoints,
+        decisionPoint,
+        vehiclePosition,
+      });
       if (pts.length >= 2 && !markersRef.current.vehicle) {
         const bounds = new maplibregl.LngLatBounds();
         for (const p of pts) bounds.extend([p.lng, p.lat]);
         map.fitBounds(bounds, { padding: 36, maxZoom: 15.5, duration: 350 });
       }
     } else {
-      const pts = collectBoundsPoints({ routes, origin, destination, decisionPoint, vehiclePosition });
+      const pts = collectBoundsPoints({
+        routes,
+        origin,
+        destination,
+        waypoints,
+        decisionPoint,
+        vehiclePosition,
+      });
       if (pts.length >= 2) {
         const bounds = new maplibregl.LngLatBounds();
         for (const p of pts) bounds.extend([p.lng, p.lat]);
         map.fitBounds(bounds, { padding: 36, maxZoom: 15.5, duration: 350 });
       } else if (pts.length === 1) {
-        map.easeTo({ center: [pts[0].lng, pts[0].lat], zoom: 14, duration: 250 });
+        map.easeTo({ center: [pts[0].lng, pts[0].lat], zoom: 14.8, duration: 250 });
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     routes,
     winningProvider,
@@ -635,28 +1000,41 @@ export function MapCanvas(props: MapCanvasProps) {
     vehicleHeadingDeg,
     origin,
     destination,
+    waypoints,
+    safetyAlerts,
+    speedKmh,
+    distanceToTurnM,
+    trafficColorRoute,
     followVehicle,
     pitchDeg,
     courseUp,
     followPadding,
     recenterNonce,
     theme,
-    useFallback,
+    renderMode,
   ]);
 
-  if (useFallback) {
+  if (renderMode === 'svg') {
     return (
       <SvgFallbackMap
         {...props}
         fallbackReason={fallbackReason}
         onRetryTiles={() => {
-          setTilesLoaded(false);
-          setUseFallback(false);
+          setMapReady(false);
+          setRenderMode('vector');
           setRetryToken((n) => n + 1);
         }}
       />
     );
   }
+
+  const badgeLabel = !mapReady
+    ? '3D 지도 불러오는 중…'
+    : renderMode === 'vector'
+      ? pitchDeg > 0
+        ? '3D 벡터'
+        : '2D 벡터'
+      : 'OSM 지도';
 
   return (
     <div
@@ -675,23 +1053,25 @@ export function MapCanvas(props: MapCanvasProps) {
           cursor: pinDropEnabled ? 'crosshair' : 'grab',
         }}
       />
-      <div
-        className="map-badge-overlay"
-        style={
-          fullBleed
-            ? { top: `calc(${badgeTopOffsetPx}px + env(safe-area-inset-top))`, left: 12, right: 'auto' }
-            : undefined
-        }
-      >
-        <span className="pill" style={{ fontSize: 10, padding: '3px 8px' }}>
-          <Layers size={11} /> {tilesLoaded ? 'OSM 지도' : '지도 불러오는 중…'}
-        </span>
-      </div>
+      {!hideMapBadge && (
+        <div
+          className="map-badge-overlay"
+          style={
+            fullBleed
+              ? { top: `calc(${badgeTopOffsetPx}px + env(safe-area-inset-top))`, left: 12, right: 'auto' }
+              : undefined
+          }
+        >
+          <span className="pill" style={{ fontSize: 10, padding: '3px 8px' }}>
+            <Layers size={11} /> {badgeLabel}
+          </span>
+        </div>
+      )}
       {pinDropEnabled && (
         <div
           style={{
             position: 'absolute',
-            bottom: 8,
+            top: 8,
             left: 8,
             zIndex: 5,
             fontSize: 11,

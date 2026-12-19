@@ -2,14 +2,19 @@ import type {
   ConsensusStatus,
   LatLng,
   ManeuverType,
+  NearbyPoiCategory,
   NextTurnVote,
   NormalizedRoute,
+  PlaceCandidate,
   ProviderError,
   ProviderId,
   RoutePreference,
+  SafetyAlertItem,
+  SafetyAlertSource,
   TieBreakerPolicy,
   TieBreakReason,
   TrackerTrigger,
+  WaypointInput,
 } from '@navivote/consensus';
 
 export type ApiMode = 'mock' | 'live';
@@ -31,7 +36,8 @@ export type DiagChecklistKey =
 export type DiagChecklist = Record<DiagChecklistKey, boolean>;
 
 export interface FavoritePlace {
-  slot: 'home' | 'work';
+  id?: string;
+  slot: 'home' | 'work' | 'custom';
   label: string;
   name: string;
   address: string;
@@ -52,6 +58,7 @@ export interface AppSettings {
   tieBreakerPolicy: TieBreakerPolicy;
   priorityOrder: ProviderId[];
   ttsEnabled: boolean;
+  soundEffectsEnabled: boolean;
   themeMode: ThemeMode;
   apiBaseUrl: string;
 }
@@ -102,11 +109,29 @@ export interface ConsensusResponse {
   timestamp: number;
 }
 
+export interface SafetyNearbyResponse {
+  mode: ApiMode;
+  alerts: SafetyAlertItem[];
+  osmMaxSpeedKmh: number | null;
+  sources: SafetyAlertSource[];
+  cached: boolean;
+  disclaimerKo: string;
+}
+
+export interface NearbyCategoryResponse {
+  mode: ApiMode;
+  category: NearbyPoiCategory;
+  places: PlaceCandidate[];
+  errors: ProviderError[];
+}
+
 export interface TripPlan {
   originName: string;
   destinationName: string;
   origin: LatLng;
   destination: LatLng;
+  waypoints: WaypointInput[];
+  preference: RoutePreference;
   scenarioId?: string;
   consensus: ConsensusResponse;
 }

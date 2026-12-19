@@ -1,6 +1,14 @@
 export type ProviderId = 'tmap' | 'naver' | 'kakao';
 
-export type RoutePreference = 'RECOMMENDED' | 'FASTEST' | 'TOLL_FREE';
+export type RoutePreference = 'RECOMMENDED' | 'FASTEST' | 'TOLL_FREE' | 'HIGHWAY_FIRST';
+
+export interface WaypointInput {
+  lat: number;
+  lng: number;
+  name?: string;
+}
+
+export type NearbyPoiCategory = 'gas' | 'ev' | 'parking' | 'rest';
 
 export type TieBreakerPolicy = 'FASTEST_ETA' | 'PROVIDER_PRIORITY';
 
@@ -36,6 +44,43 @@ export interface TrafficSegment {
   endRatio: number;
   level: TrafficLevel;
   speedKmh?: number;
+}
+
+export interface TrafficColoredSegment {
+  level: TrafficLevel;
+  coordinates: LatLng[];
+}
+
+export type SafetyAlertType = 'CAMERA_SPEED' | 'CAMERA_SIGNAL_SPEED' | 'SCHOOL_ZONE';
+
+export type SafetyAlertSource = 'OSM_OVERPASS' | 'KAKAO_SC4' | 'DATA_GO_KR' | 'MOCK_FIXTURE';
+
+export interface SafetyAlertItem {
+  id: string;
+  type: SafetyAlertType;
+  location: LatLng;
+  speedLimitKmh: number;
+  name: string;
+  source: SafetyAlertSource;
+  bearingDeg?: number;
+}
+
+export type OverspeedLevel = 'NONE' | 'MILD' | 'HIGH';
+
+export interface ActiveSafetyAlert {
+  item: SafetyAlertItem;
+  distanceM: number;
+}
+
+export interface SafetyEvaluationResult {
+  speedLimitKmh: number;
+  limitSource: 'SCHOOL_ZONE' | 'CAMERA' | 'OSM_MAXSPEED' | 'ROAD_DEFAULT';
+  inSchoolZone: boolean;
+  upcomingCamera: ActiveSafetyAlert | null;
+  upcomingSchoolZone: ActiveSafetyAlert | null;
+  overspeedLevel: OverspeedLevel;
+  overspeedDeltaKmh: number;
+  primaryAlertKo: string | null;
 }
 
 export type LaneArrow =

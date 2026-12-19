@@ -1,13 +1,21 @@
 import type {
   LatLng,
+  NearbyPoiCategory,
   PlaceCandidate,
   ProviderError,
   ProviderId,
   ProviderLaneObservation,
   RoutePreference,
   TieBreakerPolicy,
+  WaypointInput,
 } from '@navivote/consensus';
-import type { ApiMode, ConsensusResponse, HealthResponse } from '../types/app';
+import type {
+  ApiMode,
+  ConsensusResponse,
+  HealthResponse,
+  NearbyCategoryResponse,
+  SafetyNearbyResponse,
+} from '../types/app';
 
 function resolveBaseUrl(overrideUrl: string): string {
   const cleaned = overrideUrl.trim().replace(/\/+$/, '');
@@ -69,10 +77,47 @@ export async function reverseGeocode(params: {
   return readJson(res);
 }
 
+export async function searchNearbyCategory(params: {
+  apiBaseUrl: string;
+  category: NearbyPoiCategory;
+  near: LatLng;
+  radiusM?: number;
+  mode: ApiMode;
+}): Promise<NearbyCategoryResponse> {
+  const base = resolveBaseUrl(params.apiBaseUrl);
+  const qs = new URLSearchParams({
+    category: params.category,
+    lat: String(params.near.lat),
+    lng: String(params.near.lng),
+    mode: params.mode,
+  });
+  if (params.radiusM) qs.set('radiusM', String(params.radiusM));
+  const res = await fetch(`${base}/api/places/nearby?${qs.toString()}`);
+  return readJson<NearbyCategoryResponse>(res);
+}
+
+export async function fetchSafetyNearby(params: {
+  apiBaseUrl: string;
+  point: LatLng;
+  radiusM?: number;
+  mode: ApiMode;
+}): Promise<SafetyNearbyResponse> {
+  const base = resolveBaseUrl(params.apiBaseUrl);
+  const qs = new URLSearchParams({
+    lat: String(params.point.lat),
+    lng: String(params.point.lng),
+    radiusM: String(params.radiusM ?? 1500),
+    mode: params.mode,
+  });
+  const res = await fetch(`${base}/api/safety/nearby?${qs.toString()}`);
+  return readJson<SafetyNearbyResponse>(res);
+}
+
 export async function requestConsensus(params: {
   apiBaseUrl: string;
   origin: LatLng;
   destination: LatLng;
+  waypoints?: WaypointInput[];
   preference: RoutePreference;
   mode: ApiMode;
   scenarioId?: string;
@@ -91,6 +136,7 @@ export async function requestConsensus(params: {
     body: JSON.stringify({
       origin: params.origin,
       destination: params.destination,
+      waypoints: params.waypoints && params.waypoints.length > 0 ? params.waypoints : undefined,
       preference: params.preference,
       mode: params.mode,
       scenarioId: params.scenarioId,

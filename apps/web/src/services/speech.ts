@@ -1,6 +1,7 @@
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import { maneuverToKo, PROVIDER_LABEL_KO, type NextTurnVote } from '@navivote/consensus';
 import { isNativeRuntime } from './platform';
+import { playTurnChime } from './soundEffects';
 
 const THRESHOLDS_M = [500, 200, 60] as const;
 
@@ -151,6 +152,29 @@ export function buildVoteAnnouncementKo(vote: NextTurnVote, spokenDistM?: number
   return `${distText}${roadText}${actionText}입니다. ${consensusText}`.trim();
 }
 
+export function speakCameraAlertKo(
+  limitKmh: number,
+  distanceM: number,
+  isSignalAndSpeed: boolean,
+): void {
+  const roundedDist = Math.max(50, Math.round(distanceM / 50) * 50);
+  const kind = isSignalAndSpeed ? '신호 및 과속 단속' : '과속 단속';
+  speakKo(`약 ${roundedDist}미터 앞 시속 ${limitKmh}킬로미터 ${kind} 구간입니다.`);
+}
+
+export function speakSchoolZoneAlertKo(distanceM?: number): void {
+  if (distanceM && distanceM > 60) {
+    const roundedDist = Math.max(50, Math.round(distanceM / 50) * 50);
+    speakKo(`약 ${roundedDist}미터 앞 어린이 보호구역입니다. 시속 30킬로미터 이하로 서행하세요.`);
+  } else {
+    speakKo('어린이 보호구역입니다. 시속 30킬로미터 이하로 서행하세요.');
+  }
+}
+
+export function speakArrivalKo(destinationName: string): void {
+  speakKo(`${destinationName} 부근 목적지에 도착했습니다. 경로 안내를 종료합니다.`);
+}
+
 export class TurnSpeechAnnouncer {
   private lastDecisionKey = '';
   private firedThresholds = new Set<number>();
@@ -160,7 +184,11 @@ export class TurnSpeechAnnouncer {
     this.firedThresholds.clear();
   }
 
-  public maybeSpeak(vote: NextTurnVote, enabled: boolean): string | null {
+  public maybeSpeak(
+    vote: NextTurnVote,
+    enabled: boolean,
+    soundEffectsEnabled = true,
+  ): string | null {
     if (!enabled || vote.status === 'NO_ROUTE' || !vote.decisionPoint) return null;
 
     const decisionKey = `${vote.decisionPoint.lat.toFixed(4)},${vote.decisionPoint.lng.toFixed(4)}:${vote.maneuver}`;
@@ -172,6 +200,9 @@ export class TurnSpeechAnnouncer {
     for (const threshold of THRESHOLDS_M) {
       if (vote.distanceToTurnM <= threshold && !this.firedThresholds.has(threshold)) {
         this.firedThresholds.add(threshold);
+        if (soundEffectsEnabled) {
+          playTurnChime(true);
+        }
         const msg = buildVoteAnnouncementKo(vote, threshold);
         speakKo(msg);
         return msg;

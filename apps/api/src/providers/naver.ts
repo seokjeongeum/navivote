@@ -3,6 +3,7 @@ import {
   type LatLng,
   type NormalizedRoute,
   type RoutePreference,
+  type WaypointInput,
 } from '@navivote/consensus';
 import type { AppConfig } from '../config';
 import { fetchJsonWithTimeout, ProviderRequestError } from './http';
@@ -13,6 +14,8 @@ function mapNaverOption(preference: RoutePreference): string {
       return 'trafast';
     case 'TOLL_FREE':
       return 'traavoidtoll';
+    case 'HIGHWAY_FIRST':
+      return 'tracomfort';
     case 'RECOMMENDED':
     default:
       return 'traoptimal';
@@ -24,6 +27,7 @@ export async function fetchNaverRoute(
   destination: LatLng,
   preference: RoutePreference,
   config: AppConfig,
+  waypoints?: WaypointInput[],
 ): Promise<NormalizedRoute> {
   if (!config.naverClientId || !config.naverClientSecret) {
     throw new ProviderRequestError({
@@ -37,6 +41,12 @@ export async function fetchNaverRoute(
   const url = new URL('https://maps.apigw.ntruss.com/map-direction/v1/driving');
   url.searchParams.set('start', `${origin.lng},${origin.lat}`);
   url.searchParams.set('goal', `${destination.lng},${destination.lat}`);
+  if (waypoints && waypoints.length > 0) {
+    url.searchParams.set(
+      'waypoints',
+      waypoints.slice(0, 3).map((w) => `${w.lng},${w.lat}`).join('|'),
+    );
+  }
   url.searchParams.set('option', option);
 
   const raw = await fetchJsonWithTimeout(

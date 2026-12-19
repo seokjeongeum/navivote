@@ -1,4 +1,11 @@
-import type { LatLng, ManeuverBucket, ManeuverType, SnapResult } from './types';
+import type {
+  LatLng,
+  ManeuverBucket,
+  ManeuverType,
+  NormalizedRoute,
+  SnapResult,
+  TrafficColoredSegment,
+} from './types';
 
 const EARTH_RADIUS_M = 6_371_000;
 const DEG_TO_RAD = Math.PI / 180;
@@ -300,4 +307,78 @@ export function minDistanceToPolylineM(p: LatLng, polyline: LatLng[]): number {
     if (d < minD) minD = d;
   }
   return minD;
+}
+
+/**
+ * Slices a route's polyline into colored sub-polylines matching `route.trafficSegments`
+ * so the live map can paint real-time congestion directly onto the road path.
+ */
+export function buildTrafficColoredSegments(route: NormalizedRoute): TrafficColoredSegment[] {
+  const { polyline, cumulativeDistancesM, trafficSegments } = route;
+  if (polyline.length < 2) return [];
+  const totalDist = cumulativeDistancesM[cumulativeDistancesM.length - 1] ?? 0;
+  if (totalDist <= 0 || !trafficSegments || trafficSegments.length === 0) {
+    return [{ level: 'SMOOTH', coordinates: polyline }];
+  }
+
+  const out: TrafficColoredSegment[] = [];
+  for (const seg of trafficSegments) {
+    const startM = Math.max(0, Math.min(totalDist, seg.startRatio * totalDist));
+    const endM = Math.max(startM, Math.min(totalDist, seg.endRatio * totalDist));
+    if (endM - startM < 2) continue;
+
+    const coords: LatLng[] = [];
+    const startPt = interpolateAlongPolyline(polyline, cumulativeDistancesM, startM).point;
+    coords.push(startPt);
+
+    for (let i = 0; i < polyline.length; i += 1) {
+      const d = cumulativeDistancesM[i] ?? 0;
+      if (d > startM && d < endM) {
+        coords.push(polyline[i]);
+      }
+    }
+
+    const endPt = interpolateAlongPolyline(polyline, cumulativeDistancesM, endM).point;
+    const last = coords[coords.length - 1];
+    if (!last || haversineDistanceM(last, endPt) > 0.5) {
+      coords.push(endPt);
+    }
+
+    if (coords.length >= 2) {
+      out.push({ level: seg.level, coordinates: coords });
+    }
+  }
+
+  return out.length > 0 ? out : [{ level: 'SMOOTH', coordinates: polyline }];
+}
+
+/**
+ * Speed- and junction-reactive zoom curve inspired by TMAP / Naver Map / KakaoNavi:
+ * zooms in near complex turns or low speed, zooms out smoothly on highways.
+ */
+export function computeDynamicDriveZoom(
+  speedKmh: number,
+  distanceToTurnM: number | null,
+  is3D: boolean,
+): number {
+  const base3dBonus = is3D ? 0.5 : -0.3;
+  let zoom = 15.8;
+
+  if (distanceToTurnM !== null && Number.isFinite(distanceToTurnM) && distanceToTurnM <= 180) {
+    zoom = 16.8;
+  } else if (distanceToTurnM !== null && Number.isFinite(distanceToTurnM) && distanceToTurnM <= 350) {
+    zoom = 16.3;
+  } else if (speedKmh >= 95) {
+    zoom = 14.3;
+  } else if (speedKmh >= 70) {
+    zoom = 14.9;
+  } else if (speedKmh >= 45) {
+    zoom = 15.5;
+  } else if (speedKmh >= 20) {
+    zoom = 16.1;
+  } else {
+    zoom = 16.4;
+  }
+
+  return Number(Math.max(13.8, Math.min(17.4, zoom + base3dBonus)).toFixed(2));
 }

@@ -8,6 +8,7 @@ import {
   type ProviderLaneObservation,
   type RoutePreference,
   type TieBreakerPolicy,
+  type WaypointInput,
 } from '@navivote/consensus';
 import { metric } from '@vercel/functions';
 import type { FastifyInstance } from 'fastify';
@@ -22,6 +23,7 @@ import { buildRouteCacheKey, type QuotaAndCacheManager } from '../quota';
 interface ConsensusRequestBody {
   origin?: LatLng;
   destination?: LatLng;
+  waypoints?: WaypointInput[];
   preference?: RoutePreference;
   mode?: 'live' | 'mock';
   scenarioId?: string;
@@ -47,7 +49,12 @@ function isValidLatLng(p: unknown): p is LatLng {
   );
 }
 
-const VALID_PREFERENCES = new Set<RoutePreference>(['RECOMMENDED', 'FASTEST', 'TOLL_FREE']);
+const VALID_PREFERENCES = new Set<RoutePreference>([
+  'RECOMMENDED',
+  'FASTEST',
+  'TOLL_FREE',
+  'HIGHWAY_FIRST',
+]);
 
 export function registerConsensusRoute(
   app: FastifyInstance,
@@ -72,6 +79,12 @@ export function registerConsensusRoute(
     const forceOutage = Array.isArray(body.forceOutage)
       ? body.forceOutage.filter((p): p is ProviderId => ALL_PROVIDERS.includes(p))
       : [];
+    const waypoints: WaypointInput[] = Array.isArray(body.waypoints)
+      ? body.waypoints
+          .filter((w): w is WaypointInput => isValidLatLng(w))
+          .slice(0, 3)
+          .map((w) => ({ lat: w.lat, lng: w.lng, name: typeof w.name === 'string' ? w.name : undefined }))
+      : [];
 
     let routes: NormalizedRoute[] = [];
     let errors: ProviderError[] = [];
@@ -82,6 +95,7 @@ export function registerConsensusRoute(
       const mock = resolveMockScenario({
         origin: body.origin,
         destination: body.destination,
+        waypoints,
         preference,
         scenarioId: body.scenarioId,
         forceOutage,
@@ -108,7 +122,13 @@ export function registerConsensusRoute(
             message: `${provider.toUpperCase()} 강제 장애 적용됨`,
           } as ProviderError;
         }
-        const cacheKey = buildRouteCacheKey(provider, preference, body.origin!, body.destination!);
+        const cacheKey = buildRouteCacheKey(
+          provider,
+          preference,
+          body.origin!,
+          body.destination!,
+          waypoints,
+        );
         if (hasKeyFor(provider)) {
           const cached = quotaManager.getCachedRoute(cacheKey, timestamp);
           if (cached) {
@@ -120,11 +140,11 @@ export function registerConsensusRoute(
 
         let fetched: NormalizedRoute;
         if (provider === 'tmap') {
-          fetched = await fetchTmapRoute(body.origin!, body.destination!, preference, config);
+          fetched = await fetchTmapRoute(body.origin!, body.destination!, preference, config, waypoints);
         } else if (provider === 'naver') {
-          fetched = await fetchNaverRoute(body.origin!, body.destination!, preference, config);
+          fetched = await fetchNaverRoute(body.origin!, body.destination!, preference, config, waypoints);
         } else {
-          fetched = await fetchKakaoRoute(body.origin!, body.destination!, preference, config);
+          fetched = await fetchKakaoRoute(body.origin!, body.destination!, preference, config, waypoints);
         }
         quotaManager.setCachedRoute(cacheKey, fetched, timestamp);
         return fetched;

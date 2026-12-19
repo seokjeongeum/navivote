@@ -5,6 +5,7 @@ import {
   snapPointToPolyline,
   type LatLng,
   type ManeuverType,
+  type NearbyPoiCategory,
   type NormalizedRoute,
   type NormalizedStep,
   type PlaceCandidate,
@@ -12,7 +13,9 @@ import {
   type ProviderId,
   type ProviderLaneObservation,
   type RoutePreference,
+  type SafetyAlertItem,
   type TrafficSegment,
+  type WaypointInput,
 } from '@navivote/consensus';
 
 export interface MockScenarioMeta {
@@ -232,8 +235,15 @@ function buildRoute(
       ? Math.max(60, Math.round(durationSec * 0.92))
       : preference === 'TOLL_FREE'
         ? Math.round(durationSec * 1.12)
-        : durationSec;
-  const adjustedToll = preference === 'TOLL_FREE' ? 0 : tollFareKrw;
+        : preference === 'HIGHWAY_FIRST'
+          ? Math.max(60, Math.round(durationSec * 0.95))
+          : durationSec;
+  const adjustedToll =
+    preference === 'TOLL_FREE'
+      ? 0
+      : preference === 'HIGHWAY_FIRST'
+        ? Math.max(1200, tollFareKrw)
+        : tollFareKrw;
 
   let prevCum = 0;
   const steps: NormalizedStep[] = stepDefs.map((def, idx) => {
@@ -825,9 +835,82 @@ function applyForcedTie(
   });
 }
 
+function applyWaypointsToMockRoutes(
+  routes: NormalizedRoute[],
+  waypoints: WaypointInput[],
+): NormalizedRoute[] {
+  if (!waypoints.length) return routes;
+  return routes.map((route) => {
+    const dest = route.polyline[route.polyline.length - 1];
+    const baseWithoutDest = route.polyline.slice(0, -1);
+    const updatedPolyline: LatLng[] = [
+      ...baseWithoutDest,
+      ...waypoints.map((w) => ({ lat: w.lat, lng: w.lng })),
+      dest,
+    ];
+    const cumulativeDistancesM = computeCumulativeDistances(updatedPolyline);
+    const oldTotalM = Math.max(1, route.summary.totalDistanceM);
+    const newTotalM = Math.round(cumulativeDistancesM[cumulativeDistancesM.length - 1] ?? oldTotalM);
+    const ratio = Math.max(1, newTotalM / oldTotalM);
+    const newDurationSec = Math.round(route.summary.totalDurationSec * ratio + waypoints.length * 45);
+
+    const nonDestSteps = route.steps.filter((s) => s.maneuver !== 'DESTINATION');
+    const wpSteps: NormalizedStep[] = waypoints.map((wp, i) => {
+      const vIdx = baseWithoutDest.length + i;
+      const cumM = Math.round(cumulativeDistancesM[vIdx] ?? newTotalM);
+      const prevCumM =
+        i === 0
+          ? nonDestSteps[nonDestSteps.length - 1]?.cumulativeDistanceM ?? 0
+          : Math.round(cumulativeDistancesM[vIdx - 1] ?? 0);
+      const stepDist = Math.max(0, cumM - prevCumM);
+      return {
+        index: nonDestSteps.length + i,
+        point: { lat: wp.lat, lng: wp.lng },
+        cumulativeDistanceM: cumM,
+        stepDistanceM: stepDist,
+        stepDurationSec: Math.max(30, Math.round(stepDist / 11)),
+        maneuver: 'STRAIGHT',
+        rawTypeCode: 0,
+        roadName: wp.name || `경유지 ${i + 1}`,
+        instruction: `${wp.name || `경유지 ${i + 1}`} 경유`,
+      };
+    });
+
+    const lastPrevCum =
+      wpSteps[wpSteps.length - 1]?.cumulativeDistanceM ??
+      nonDestSteps[nonDestSteps.length - 1]?.cumulativeDistanceM ??
+      0;
+    const origDest = route.steps.find((s) => s.maneuver === 'DESTINATION');
+    const destStep: NormalizedStep = {
+      index: nonDestSteps.length + wpSteps.length,
+      point: dest,
+      cumulativeDistanceM: newTotalM,
+      stepDistanceM: Math.max(0, newTotalM - lastPrevCum),
+      stepDurationSec: Math.max(15, Math.round(Math.max(0, newTotalM - lastPrevCum) / 11)),
+      maneuver: 'DESTINATION',
+      rawTypeCode: 201,
+      roadName: origDest?.roadName || '목적지',
+      instruction: origDest?.instruction || '목적지 도착',
+    };
+
+    return {
+      ...route,
+      summary: {
+        ...route.summary,
+        totalDistanceM: newTotalM,
+        totalDurationSec: newDurationSec,
+      },
+      polyline: updatedPolyline,
+      cumulativeDistancesM,
+      steps: [...nonDestSteps, ...wpSteps, destStep],
+    };
+  });
+}
+
 export function resolveMockScenario(params: {
   origin: LatLng;
   destination: LatLng;
+  waypoints?: WaypointInput[];
   preference: RoutePreference;
   scenarioId?: string;
   forceOutage?: ProviderId[];
@@ -857,6 +940,10 @@ export function resolveMockScenario(params: {
     errors = [...res.defaultOutage];
   } else {
     routes = buildGenericMockRoutes(params.origin, params.destination, params.preference, fetchedAt);
+  }
+
+  if (params.waypoints && params.waypoints.length > 0) {
+    routes = applyWaypointsToMockRoutes(routes, params.waypoints);
   }
 
   if (params.forceTie) {
@@ -906,4 +993,205 @@ export function reverseGeocodeMock(point: LatLng): { label: string; regionType: 
     }
   }
   return { label: best.label, regionType: 'H' };
+}
+
+const MOCK_NEARBY_BY_CATEGORY: Record<NearbyPoiCategory, PlaceCandidate[]> = {
+  gas: [
+    {
+      id: 'mock:gas-dongtan-sk',
+      name: 'SK엔크린 동탄신리천 셀프주유소',
+      address: '경기 화성시 동탄구 동탄신리천로 210',
+      roadAddress: '경기 화성시 동탄구 동탄신리천로 210',
+      category: '주유소',
+      location: { lat: 37.1778, lng: 127.1319 },
+      source: 'mock',
+    },
+    {
+      id: 'mock:gas-yangjae-gs',
+      name: 'GS칼텍스 양재대로 직영주유소',
+      address: '서울 서초구 양재대로 240',
+      roadAddress: '서울 서초구 양재대로 240',
+      category: '주유소',
+      location: { lat: 37.4638, lng: 127.0398 },
+      source: 'mock',
+    },
+    {
+      id: 'mock:gas-gangnam-soil',
+      name: 'S-OIL 서초 IC 셀프주유소',
+      address: '서울 서초구 효령로 390',
+      roadAddress: '서울 서초구 효령로 390',
+      category: '주유소',
+      location: { lat: 37.4882, lng: 127.0265 },
+      source: 'mock',
+    },
+  ],
+  ev: [
+    {
+      id: 'mock:ev-dongtan-e-pit',
+      name: '동탄호수공원 초급속 전기차 충전소',
+      address: '경기 화성시 동탄순환대로 69',
+      roadAddress: '경기 화성시 동탄순환대로 69',
+      category: '전기차 충전소',
+      location: { lat: 37.1705, lng: 127.1058 },
+      source: 'mock',
+    },
+    {
+      id: 'mock:ev-yangjae-epit',
+      name: '현대 E-pit 양재 하이브랜드 충전소',
+      address: '서울 서초구 매헌로 16',
+      roadAddress: '서울 서초구 매헌로 16',
+      category: '전기차 충전소',
+      location: { lat: 37.4631, lng: 127.0367 },
+      source: 'mock',
+    },
+    {
+      id: 'mock:ev-pangyo-tech',
+      name: '판교 테크노밸리 급속 충전소',
+      address: '경기 성남시 분당구 판교로 242',
+      roadAddress: '경기 성남시 분당구 판교로 242',
+      category: '전기차 충전소',
+      location: { lat: 37.4018, lng: 127.1086 },
+      source: 'mock',
+    },
+  ],
+  parking: [
+    {
+      id: 'mock:park-dongtan-9',
+      name: '동탄9동 신동 공영주차장',
+      address: '경기 화성시 동탄구 동탄신리천로4길 22',
+      roadAddress: '경기 화성시 동탄구 동탄신리천로4길 22',
+      category: '주차장',
+      location: { lat: 37.1762, lng: 127.1342 },
+      source: 'mock',
+    },
+    {
+      id: 'mock:park-maeheon',
+      name: '매헌시민의숲 공영주차장',
+      address: '서울 서초구 매헌로 99',
+      roadAddress: '서울 서초구 매헌로 99',
+      category: '주차장',
+      location: { lat: 37.4706, lng: 127.0361 },
+      source: 'mock',
+    },
+    {
+      id: 'mock:park-bangbae',
+      name: '방배역 남부 공영주차장',
+      address: '서울 서초구 효령로 112',
+      roadAddress: '서울 서초구 효령로 112',
+      category: '주차장',
+      location: { lat: 37.4822, lng: 126.9958 },
+      source: 'mock',
+    },
+  ],
+  rest: [
+    {
+      id: 'mock:rest-giheung',
+      name: '기흥휴게소 (부산방향)',
+      address: '경기 용인시 기흥구 공세로 173',
+      roadAddress: '경기 용인시 기흥구 공세로 173',
+      category: '휴게소',
+      location: { lat: 37.2349, lng: 127.1052 },
+      source: 'mock',
+    },
+    {
+      id: 'mock:rest-jukjeon',
+      name: '죽전휴게소 (서울방향)',
+      address: '경기 용인시 수지구 경부고속도로 400',
+      roadAddress: '경기 용인시 수지구 경부고속도로 400',
+      category: '휴게소',
+      location: { lat: 37.3324, lng: 127.1047 },
+      source: 'mock',
+    },
+    {
+      id: 'mock:rest-seoul-meeting',
+      name: '서울 만남의광장 휴게소',
+      address: '서울 서초구 양재대로12길 73-71',
+      roadAddress: '서울 서초구 양재대로12길 73-71',
+      category: '휴게소',
+      location: { lat: 37.4599, lng: 127.0423 },
+      source: 'mock',
+    },
+  ],
+};
+
+export function searchMockNearbyCategory(
+  category: NearbyPoiCategory,
+  near: LatLng,
+): PlaceCandidate[] {
+  const list = MOCK_NEARBY_BY_CATEGORY[category] ?? [];
+  return list
+    .map((item) => ({
+      ...item,
+      distanceM: Math.round(haversineDistanceM(near, item.location)),
+    }))
+    .sort((a, b) => (a.distanceM ?? 0) - (b.distanceM ?? 0));
+}
+
+const MOCK_SAFETY_FIXTURES: SafetyAlertItem[] = [
+  // Dongtan 9-dong real-drive fixtures
+  {
+    id: 'mock:school-shindong-es',
+    type: 'SCHOOL_ZONE',
+    location: { lat: 37.1765, lng: 127.1331 },
+    speedLimitKmh: 30,
+    name: '화성신동초등학교 어린이 보호구역',
+    source: 'MOCK_FIXTURE',
+  },
+  {
+    id: 'mock:cam-dongtan-sinri',
+    type: 'CAMERA_SIGNAL_SPEED',
+    location: { lat: 37.1792, lng: 127.1322 },
+    speedLimitKmh: 50,
+    name: '동탄신리천로 신호·과속 단속',
+    source: 'MOCK_FIXTURE',
+  },
+  // Yangjae 2-dong / Cheonggyesan Underpass real-drive fixture (along dongtan-bangbae)
+  {
+    id: 'mock:cam-yangjae-seonam',
+    type: 'CAMERA_SIGNAL_SPEED',
+    location: { lat: 37.4624, lng: 127.0414 },
+    speedLimitKmh: 50,
+    name: '양재대로 선암IC 신호·과속 단속',
+    source: 'MOCK_FIXTURE',
+  },
+  {
+    id: 'mock:school-umyeon',
+    type: 'SCHOOL_ZONE',
+    location: { lat: 37.4638, lng: 127.0372 },
+    speedLimitKmh: 30,
+    name: '우면초등학교 어린이 보호구역',
+    source: 'MOCK_FIXTURE',
+  },
+  // Gangnam-daero fixture (along gangnam-pangyo)
+  {
+    id: 'mock:cam-gangnam-yangjae',
+    type: 'CAMERA_SIGNAL_SPEED',
+    location: { lat: 37.4945, lng: 127.0291 },
+    speedLimitKmh: 50,
+    name: '강남대로 신호·과속 단속',
+    source: 'MOCK_FIXTURE',
+  },
+  // Seoul Station fixture (along seoul-jamsil)
+  {
+    id: 'mock:cam-seoul-toegye',
+    type: 'CAMERA_SPEED',
+    location: { lat: 37.55468, lng: 126.9742 },
+    speedLimitKmh: 50,
+    name: '퇴계로 과속 단속',
+    source: 'MOCK_FIXTURE',
+  },
+];
+
+export function getMockSafetyAlerts(
+  point: LatLng,
+  radiusM: number,
+): { alerts: SafetyAlertItem[]; osmMaxSpeedKmh: number | null } {
+  const effectiveRadius = Math.max(500, Math.min(5000, radiusM));
+  const nearby = MOCK_SAFETY_FIXTURES.filter(
+    (item) => haversineDistanceM(point, item.location) <= effectiveRadius,
+  );
+  return {
+    alerts: nearby,
+    osmMaxSpeedKmh: nearby.some((a) => a.type === 'SCHOOL_ZONE') ? 30 : 50,
+  };
 }

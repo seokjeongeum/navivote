@@ -1,30 +1,108 @@
-import { PROVIDER_LABEL_KO } from '@navivote/consensus';
-import { ArrowLeft, Navigation, PlayCircle } from 'lucide-react';
+import { PROVIDER_LABEL_KO, type RoutePreference } from '@navivote/consensus';
+import { ArrowLeft, GitCompareArrows, ListOrdered, MapPin, Navigation, PlayCircle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { DeepLinkBar } from '../components/DeepLinkBar';
 import { MapCanvas } from '../components/MapCanvas';
+import { TurnListSheet } from '../components/TurnListSheet';
 import { VoterBadges } from '../components/VoterBadges';
+import { requestConsensus } from '../services/apiClient';
 import {
   formatConsensusStatusKo,
   formatDistanceKo,
   formatDurationKo,
   formatEtaDeltaKo,
   formatTollKo,
+  PREFERENCE_LABEL_KO,
   PROVIDER_COLOR,
 } from '../services/format';
-import type { DriveMode, TripPlan } from '../types/app';
+import type { AppSettings, ConsensusResponse, DriveMode, TripPlan } from '../types/app';
 
 interface PreviewScreenProps {
   trip: TripPlan;
+  settings: AppSettings;
+  onUpdateTripPlan: (next: TripPlan) => void;
   onBack: () => void;
   onStartDrive: (driveMode: DriveMode) => void;
 }
 
-export function PreviewScreen({ trip, onBack, onStartDrive }: PreviewScreenProps) {
+const PREFERENCES: RoutePreference[] = ['RECOMMENDED', 'FASTEST', 'TOLL_FREE', 'HIGHWAY_FIRST'];
+const CACHE_TTL_MS = 60_000;
+
+export function PreviewScreen({
+  trip,
+  settings,
+  onUpdateTripPlan,
+  onBack,
+  onStartDrive,
+}: PreviewScreenProps) {
   const { routes, errors, vote } = trip.consensus;
   const winnerEta = vote.remainingDurationSec;
   const runtimeErrors = errors.filter((e) => e.code !== 'MISSING_KEY' || routes.length === 0);
   const missingKeyErrors =
     routes.length > 0 ? errors.filter((e) => e.code === 'MISSING_KEY') : [];
+
+  const cacheRef = useRef<
+    Partial<Record<RoutePreference, { consensus: ConsensusResponse; fetchedAt: number }>>
+  >({});
+  const [cachedOptions, setCachedOptions] = useState<
+    Partial<Record<RoutePreference, ConsensusResponse>>
+  >({ [trip.preference]: trip.consensus });
+  const [switchingPref, setSwitchingPref] = useState<RoutePreference | null>(null);
+  const [batchComparing, setBatchComparing] = useState(false);
+  const [turnListOpen, setTurnListOpen] = useState(false);
+
+  useEffect(() => {
+    cacheRef.current[trip.preference] = {
+      consensus: trip.consensus,
+      fetchedAt: Date.now(),
+    };
+    setCachedOptions((prev) => ({ ...prev, [trip.preference]: trip.consensus }));
+  }, [trip.preference, trip.consensus]);
+
+  const fetchOption = async (pref: RoutePreference): Promise<ConsensusResponse> => {
+    const entry = cacheRef.current[pref];
+    if (entry && Date.now() - entry.fetchedAt < CACHE_TTL_MS) {
+      return entry.consensus;
+    }
+    const res = await requestConsensus({
+      apiBaseUrl: settings.apiBaseUrl,
+      origin: trip.origin,
+      destination: trip.destination,
+      waypoints: trip.waypoints,
+      preference: pref,
+      mode: settings.mode,
+      scenarioId: trip.scenarioId,
+      tieBreakerPolicy: settings.tieBreakerPolicy,
+      priorityOrder: settings.priorityOrder,
+    });
+    cacheRef.current[pref] = { consensus: res, fetchedAt: Date.now() };
+    setCachedOptions((prev) => ({ ...prev, [pref]: res }));
+    return res;
+  };
+
+  const handleSelectPreference = async (pref: RoutePreference) => {
+    if (pref === trip.preference) return;
+    setSwitchingPref(pref);
+    try {
+      const consensus = await fetchOption(pref);
+      onUpdateTripPlan({ ...trip, preference: pref, consensus });
+    } finally {
+      setSwitchingPref(null);
+    }
+  };
+
+  const handleBatchCompare = async () => {
+    setBatchComparing(true);
+    try {
+      const targets: RoutePreference[] = ['RECOMMENDED', 'FASTEST', 'TOLL_FREE'];
+      await Promise.allSettled(targets.map((p) => fetchOption(p)));
+    } finally {
+      setBatchComparing(false);
+    }
+  };
+
+  const winningRoute =
+    routes.find((r) => r.provider === vote.winningProvider) ?? routes[0] ?? null;
 
   return (
     <div className="screen-scroll">
@@ -63,6 +141,64 @@ export function PreviewScreen({ trip, onBack, onStartDrive }: PreviewScreenProps
         <h2 style={{ margin: '2px 0 0', fontSize: 20, fontWeight: 800 }}>
           {trip.destinationName}
         </h2>
+        {trip.waypoints.length > 0 && (
+          <div className="row" style={{ flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
+            {trip.waypoints.map((wp, idx) => (
+              <span key={`${wp.lat}-${wp.lng}-${idx}`} className="pill" style={{ fontSize: 11 }}>
+                <MapPin size={11} color="#818cf8" /> 경유 {idx + 1}: {wp.name || `${wp.lat.toFixed(3)},${wp.lng.toFixed(3)}`}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* On-demand 4-option comparison bar (quota-safe 60s client cache) */}
+      <div className="stack" style={{ gap: 6 }}>
+        <div className="row-between">
+          <span className="section-label" style={{ margin: 0 }}>경로 옵션 선택 · 비교</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ minHeight: 28, fontSize: 11.5, padding: '0 9px' }}
+            disabled={batchComparing || switchingPref !== null}
+            onClick={() => void handleBatchCompare()}
+          >
+            <GitCompareArrows size={13} /> {batchComparing ? '비교 조회 중…' : '3종 일괄 비교'}
+          </button>
+        </div>
+
+        <div className="option-compare-grid">
+          {PREFERENCES.map((pref) => {
+            const cached = cachedOptions[pref];
+            const active = trip.preference === pref;
+            const win = cached?.routes.find((r) => r.provider === cached.vote.winningProvider) ?? cached?.routes[0];
+            return (
+              <button
+                key={pref}
+                type="button"
+                className={`option-card-btn ${active ? 'active' : ''}`}
+                disabled={switchingPref !== null}
+                onClick={() => void handleSelectPreference(pref)}
+              >
+                <span className="option-card-title">{PREFERENCE_LABEL_KO[pref]}</span>
+                {switchingPref === pref ? (
+                  <span className="muted" style={{ fontSize: 11 }}>조회 중…</span>
+                ) : win ? (
+                  <>
+                    <strong className="tabular" style={{ fontSize: 13.5 }}>
+                      {formatDurationKo(win.summary.totalDurationSec)}
+                    </strong>
+                    <span className="muted tabular" style={{ fontSize: 10.5 }}>
+                      {formatTollKo(win.summary.tollFareKrw)}
+                    </span>
+                  </>
+                ) : (
+                  <span className="muted" style={{ fontSize: 10.5 }}>탭하여 조회</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <MapCanvas
@@ -71,6 +207,8 @@ export function PreviewScreen({ trip, onBack, onStartDrive }: PreviewScreenProps
         decisionPoint={vote.decisionPoint}
         origin={trip.origin}
         destination={trip.destination}
+        waypoints={trip.waypoints}
+        trafficColorRoute
         height={240}
       />
 
@@ -109,7 +247,19 @@ export function PreviewScreen({ trip, onBack, onStartDrive }: PreviewScreenProps
       )}
 
       <div className="stack">
-        <p className="section-label">첫 분기점 투표 요약</p>
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0 }}>첫 분기점 투표 요약</p>
+          {winningRoute && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ minHeight: 28, fontSize: 11.5, padding: '0 9px' }}
+              onClick={() => setTurnListOpen(true)}
+            >
+              <ListOrdered size={13} /> 전체 턴 · IC/JC 상세 ({winningRoute.steps.length})
+            </button>
+          )}
+        </div>
         <div className="card" style={{ padding: 12, fontSize: 13 }}>
           <strong>{vote.summaryKo}</strong>
           <div className="muted" style={{ marginTop: 4 }}>
@@ -199,6 +349,13 @@ export function PreviewScreen({ trip, onBack, onStartDrive }: PreviewScreenProps
           <Navigation size={18} /> 실제 주행 시작 (GPS)
         </button>
       </div>
+
+      <TurnListSheet
+        open={turnListOpen}
+        route={winningRoute}
+        destinationName={trip.destinationName}
+        onClose={() => setTurnListOpen(false)}
+      />
     </div>
   );
 }

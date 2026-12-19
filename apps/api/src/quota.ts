@@ -5,6 +5,7 @@ import {
   type NormalizedRoute,
   type ProviderId,
   type RoutePreference,
+  type WaypointInput,
 } from '@navivote/consensus';
 
 export type QuotaLevel = 'ok' | 'warn_90' | 'warn_100';
@@ -51,8 +52,13 @@ export function buildRouteCacheKey(
   preference: RoutePreference,
   origin: LatLng,
   destination: LatLng,
+  waypoints?: WaypointInput[],
 ): string {
-  return `${provider}:${preference}:${roundToGrid(origin.lat)},${roundToGrid(origin.lng)}:${roundToGrid(destination.lat)},${roundToGrid(destination.lng)}`;
+  const wpKey =
+    waypoints && waypoints.length > 0
+      ? `:${waypoints.map((w) => `${roundToGrid(w.lat)},${roundToGrid(w.lng)}`).join('|')}`
+      : '';
+  return `${provider}:${preference}:${roundToGrid(origin.lat)},${roundToGrid(origin.lng)}:${roundToGrid(destination.lat)},${roundToGrid(destination.lng)}${wpKey}`;
 }
 
 /**
