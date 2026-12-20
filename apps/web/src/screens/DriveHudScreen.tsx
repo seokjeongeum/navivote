@@ -21,13 +21,16 @@ import {
 import {
   Activity,
   Compass,
+  ExternalLink,
   Fuel,
   ListOrdered,
   Moon,
   Radio,
+  Route,
   SlidersHorizontal,
   Sun,
   SunMoon,
+  WifiOff,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrivalSummaryModal } from '../components/ArrivalSummaryModal';
@@ -87,7 +90,7 @@ interface DriveHudScreenProps {
   onExit: () => void;
 }
 
-const FOLLOW_PADDING = { top: 215, bottom: 215, left: 16, right: 16 };
+const FOLLOW_PADDING = { top: 155, bottom: 150, left: 16, right: 16 };
 const DONG_REFRESH_MIN_MS = 45_000;
 const DONG_REFRESH_MIN_MOVE_M = 350;
 const SAFETY_REFRESH_MIN_MS = 45_000;
@@ -181,12 +184,14 @@ export function DriveHudScreen({
   const [followMode, setFollowMode] = useState(true);
   const [recenterNonce, setRecenterNonce] = useState(0);
   const [simOpen, setSimOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
   const [extAppsOpen, setExtAppsOpen] = useState(false);
   const [simTunnel, setSimTunnel] = useState(false);
   const [gpsTunnelOrWeak, setGpsTunnelOrWeak] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const topOverlayRef = useRef<HTMLDivElement | null>(null);
-  const [measuredTopHeight, setMeasuredTopHeight] = useState(236);
+  const [measuredTopHeight, setMeasuredTopHeight] = useState(145);
+  const lastMovingRef = useRef<{ speedKmh: number; atMs: number }>({ speedKmh: 0, atMs: 0 });
 
   const [safetyAlerts, setSafetyAlerts] = useState<SafetyAlertItem[]>([]);
   const [osmMaxSpeedKmh, setOsmMaxSpeedKmh] = useState<number | null>(null);
@@ -254,6 +259,13 @@ export function DriveHudScreen({
   useEffect(() => {
     trackerRef.current.setLaneObservations(capturedLaneObservations);
   }, [capturedLaneObservations]);
+
+  // Auto-dismiss transient HUD notice after 3.5s so map stays clear
+  useEffect(() => {
+    if (!hudNotice) return;
+    const t = window.setTimeout(() => setHudNotice(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [hudNotice]);
 
   // Periodic clock & stale GPS check (every 2s)
   useEffect(() => {
@@ -450,12 +462,16 @@ export function DriveHudScreen({
 
   const handleTick = useCallback(
     (pos: LatLng, heading: number, liveSpeedKmh: number, accuracyM?: number) => {
+      const tickNow = Date.now();
       setVehiclePos(pos);
       setHeadingDeg(heading);
       setSpeedKmh(liveSpeedKmh);
+      if (liveSpeedKmh >= 10) {
+        lastMovingRef.current = { speedKmh: liveSpeedKmh, atMs: tickNow };
+      }
       void maybeRefreshDongAndSafety(pos);
 
-      const tick = trackerRef.current.onGpsTick(pos, Date.now(), accuracyM);
+      const tick = trackerRef.current.onGpsTick(pos, tickNow, accuracyM, liveSpeedKmh);
       setVote(tick.vote);
       setCooldownMs(tick.autoRefreshCooldownRemainingMs);
       setGpsTunnelOrWeak(tick.gpsHealth.isTunnelOrWeak);
@@ -690,7 +706,16 @@ export function DriveHudScreen({
     });
   };
 
-  const inTunnel = simTunnel || gpsTunnelOrWeak;
+  // Only treat weak GPS as a tunnel dark-mode trigger when actually moving into/inside a tunnel
+  const hasTunnelRoadContext = Boolean(
+    vote.tunnelContext || /(터널|지하차도)/u.test(vote.roadName || ''),
+  );
+  const recentlyMovingFast =
+    speedKmh >= 15 ||
+    (lastMovingRef.current.speedKmh >= 15 && nowMs - lastMovingRef.current.atMs < 20_000);
+  const inTunnel = simTunnel || (gpsTunnelOrWeak && recentlyMovingFast && hasTunnelRoadContext);
+  const isWeakGpsOnly = gpsTunnelOrWeak && !inTunnel;
+
   const effectiveTheme: 'day' | 'night' =
     settings.themeMode === 'day'
       ? 'day'
@@ -709,7 +734,10 @@ export function DriveHudScreen({
   const junctionKey = vote.decisionPoint
     ? `${vote.decisionPoint.lat.toFixed(4)},${vote.decisionPoint.lng.toFixed(4)}:${vote.maneuver}`
     : null;
+  // Suppress junction zoom card while stationary (<8 km/h) so parked map view stays wide open
+  const isActivelyMoving = speedKmh >= 8 || (driveMode === 'sim' && playing);
   const showJunctionZoom =
+    isActivelyMoving &&
     Boolean(junctionKey) &&
     dismissedJunctionKey !== junctionKey &&
     shouldShowJunctionZoom(vote.maneuver, vote.distanceToTurnM);
@@ -774,7 +802,7 @@ export function DriveHudScreen({
             void reQueryConsensus('MANUAL');
           }}
         />
-        <VoterBadges vote={vote} errors={errors} />
+        <VoterBadges vote={vote} errors={errors} compact />
 
         {showJunctionZoom && junctionKey && (
           <JunctionZoomCard
@@ -923,6 +951,13 @@ export function DriveHudScreen({
           </div>
         )}
 
+        {isWeakGpsOnly && (
+          <div className="hud-weak-gps-pill" role="status">
+            <WifiOff size={12} color="#64748b" />
+            <span>GPS 신호 약함</span>
+          </div>
+        )}
+
         <div className="hud-dong-pill" aria-label={`현재 위치 ${dongLabel}`}>
           <Compass size={12} color="#2563eb" />
           <span>{dongLabel}</span>
@@ -950,29 +985,29 @@ export function DriveHudScreen({
           />
         )}
 
-        <div className="hud-dock-card">
-          <div className="row-between" style={{ gap: 10 }}>
-            <button type="button" className="hud-end-btn" onClick={onExit}>
+        <div className="hud-dock-card slim">
+          <div className="row-between" style={{ gap: 8 }}>
+            <button type="button" className="hud-end-btn slim" onClick={onExit}>
               안내종료
             </button>
             <div style={{ textAlign: 'right', flex: 1, minWidth: 0 }}>
-              <div className="row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
-                <strong className="tabular" style={{ fontSize: 18 }}>
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 5, flexWrap: 'nowrap' }}>
+                <strong className="tabular" style={{ fontSize: 17 }}>
                   {formatArrivalClockKo(vote.remainingDurationSec, nowMs)}
                 </strong>
-                <span className="tabular" style={{ fontSize: 15, fontWeight: 700 }}>
+                <span className="tabular" style={{ fontSize: 14, fontWeight: 700 }}>
                   {formatDistanceKo(vote.remainingDistanceM)}
                 </span>
                 {wakeLocked && (
-                  <span className="pill" style={{ fontSize: 10, padding: '2px 6px' }}>
-                    <Moon size={10} /> 유지
+                  <span className="pill" style={{ fontSize: 9.5, padding: '1px 5px' }}>
+                    <Moon size={9} /> 유지
                   </span>
                 )}
               </div>
               <div
                 className="muted tabular"
                 style={{
-                  fontSize: 12,
+                  fontSize: 11.5,
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -980,6 +1015,43 @@ export function DriveHudScreen({
               >
                 {formatDurationKo(vote.remainingDurationSec)} 남음 · {trip.destinationName}
               </div>
+            </div>
+            <div className="row" style={{ gap: 4, flexShrink: 0 }}>
+              <button
+                type="button"
+                className={`hud-dock-mini-btn ${prefsOpen ? 'active' : ''}`}
+                onClick={() => {
+                  setPrefsOpen((v) => !v);
+                  setExtAppsOpen(false);
+                }}
+                aria-label="경로 옵션 변경"
+                title={`경로 옵션 (${PREFERENCE_LABEL_KO[activePref]})`}
+              >
+                <Route size={14} />
+              </button>
+              {winningRoute && (
+                <button
+                  type="button"
+                  className="hud-dock-mini-btn"
+                  onClick={() => setTurnListOpen(true)}
+                  aria-label="전체 경로 턴 리스트"
+                  title="전체 경로 상세"
+                >
+                  <ListOrdered size={14} />
+                </button>
+              )}
+              <button
+                type="button"
+                className={`hud-dock-mini-btn ${extAppsOpen ? 'active' : ''}`}
+                onClick={() => {
+                  setExtAppsOpen((v) => !v);
+                  setPrefsOpen(false);
+                }}
+                aria-label="외부 내비 앱 열기"
+                title="외부 내비 앱 열기"
+              >
+                <ExternalLink size={14} />
+              </button>
             </div>
           </div>
 
@@ -989,40 +1061,25 @@ export function DriveHudScreen({
             theme={effectiveTheme}
           />
 
-          {/* Compact mid-drive preference switcher + full turn list + external apps toggle */}
-          <div className="hud-pref-row">
+          {prefsOpen && (
             <div className="hud-pref-chips">
               {PREFERENCES.map((pref) => (
                 <button
                   key={pref}
                   type="button"
                   className={`hud-pref-chip ${activePref === pref ? 'active' : ''}`}
+                  style={{ flex: 1, justifyContent: 'center' }}
                   disabled={loading}
-                  onClick={() => handleSwitchMidDrivePref(pref)}
+                  onClick={() => {
+                    handleSwitchMidDrivePref(pref);
+                    setPrefsOpen(false);
+                  }}
                 >
                   {PREFERENCE_LABEL_KO[pref]}
                 </button>
               ))}
             </div>
-            {winningRoute && (
-              <button
-                type="button"
-                className="hud-pref-chip"
-                onClick={() => setTurnListOpen(true)}
-                aria-label="전체 경로 턴 리스트"
-              >
-                <ListOrdered size={12} /> 상세
-              </button>
-            )}
-            <button
-              type="button"
-              className={`hud-pref-chip ${extAppsOpen ? 'active' : ''}`}
-              onClick={() => setExtAppsOpen((v) => !v)}
-              aria-label="외부 내비 앱 열기"
-            >
-              앱
-            </button>
-          </div>
+          )}
 
           {extAppsOpen && (
             <DeepLinkBar

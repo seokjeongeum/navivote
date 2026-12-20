@@ -968,4 +968,56 @@ describe('Phase 11 parity helpers: traffic segments, dynamic zoom, and safety al
     assert.equal(evalCam.overspeedLevel, 'MILD');
     assert.equal(evalCam.upcomingCamera?.item.id, 'cam-ahead');
   });
+
+  it('suppresses OFF_ROUTE while stationary (<8 km/h) and detects PS3 daycare school zones and speed bumps', () => {
+    const tracker = new NavigationTracker();
+    const routes = [
+      buildStraightThenTurnRoute('tmap', 'RIGHT', 300),
+      buildStraightThenTurnRoute('naver', 'RIGHT', 305),
+      buildStraightThenTurnRoute('kakao', 'RIGHT', 310),
+    ];
+    tracker.setRoutes(routes, [], 1_000);
+
+    // Parked 70m off-route inside apartment complex at 0 km/h -> must NOT spam OFF_ROUTE
+    const s1 = tracker.onGpsTick(offsetPoint(ORIGIN, 20, 70), 2_000, 10, 0);
+    const s2 = tracker.onGpsTick(offsetPoint(ORIGIN, 22, 72), 3_000, 10, 2);
+    assert.equal(s1.trigger, 'NONE');
+    assert.equal(s2.trigger, 'NONE');
+
+    // Once driving at 25 km/h off-route for 2 ticks -> OFF_ROUTE fires cleanly
+    const m1 = tracker.onGpsTick(offsetPoint(ORIGIN, 30, 75), 4_000, 10, 25);
+    const m2 = tracker.onGpsTick(offsetPoint(ORIGIN, 40, 80), 5_000, 10, 28);
+    assert.equal(m1.trigger, 'NONE');
+    assert.equal(m2.trigger, 'OFF_ROUTE');
+
+    // Stationary near daycare (PS3, 165m south-west) + speed bump 105m ahead
+    const evalDongtan = evaluateSafetyAlerts({
+      position: ORIGIN,
+      headingDeg: 0,
+      speedKmh: 0,
+      roadName: '동탄신리천로',
+      alerts: [
+        {
+          id: 'ps3-dodam',
+          type: 'SCHOOL_ZONE',
+          location: offsetPoint(ORIGIN, -120, -110),
+          speedLimitKmh: 30,
+          name: '시립도담어린이집',
+          source: 'KAKAO_PS3',
+        },
+        {
+          id: 'bump-105',
+          type: 'SPEED_BUMP',
+          location: offsetPoint(ORIGIN, 105, 0),
+          speedLimitKmh: 30,
+          name: '과속방지턱',
+          source: 'OSM_OVERPASS',
+        },
+      ],
+    });
+    assert.equal(evalDongtan.inSchoolZone, true);
+    assert.equal(evalDongtan.speedLimitKmh, 30);
+    assert.equal(evalDongtan.upcomingSpeedBump?.item.id, 'bump-105');
+    assert.ok(Math.abs((evalDongtan.upcomingSpeedBump?.distanceM ?? 0) - 105) <= 3);
+  });
 });

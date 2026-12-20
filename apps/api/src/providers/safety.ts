@@ -50,7 +50,8 @@ async function queryOsmSafety(
   radiusM: number,
 ): Promise<{ alerts: SafetyAlertItem[]; maxSpeedKmh: number | null }> {
   const r = Math.max(400, Math.min(2500, Math.round(radiusM)));
-  const query = `[out:json][timeout:4];(node["highway"="speed_camera"](around:${r},${point.lat},${point.lng});way["maxspeed"](around:120,${point.lat},${point.lng});nwr["amenity"="school"](around:${Math.min(r, 1200)},${point.lat},${point.lng}););out center 40;`;
+  const bumpRadius = Math.min(r, 700);
+  const query = `[out:json][timeout:4];(node["highway"="speed_camera"](around:${r},${point.lat},${point.lng});node["traffic_calming"~"bump|hump|table"](around:${bumpRadius},${point.lat},${point.lng});way["maxspeed"](around:120,${point.lat},${point.lng});nwr["amenity"~"school|kindergarten|childcare"](around:${Math.min(r, 1200)},${point.lat},${point.lng}););out center 50;`;
   const raw = (await fetchJsonAbortable(
     'https://overpass-api.de/api/interpreter',
     {
@@ -83,9 +84,26 @@ async function queryOsmSafety(
         name: tags.name || (isSignal ? '신호·과속 단속 카메라' : '과속 단속 카메라'),
         source: 'OSM_OVERPASS',
       });
-    } else if (tags.amenity === 'school' && lat !== undefined && lon !== undefined) {
+    } else if (tags.traffic_calming && lat !== undefined && lon !== undefined) {
+      alerts.push({
+        id: `osm:bump:${el.id}`,
+        type: 'SPEED_BUMP',
+        location: { lat, lng: lon },
+        speedLimitKmh: 30,
+        name: tags.name || '과속방지턱',
+        source: 'OSM_OVERPASS',
+      });
+    } else if (
+      (tags.amenity === 'school' || tags.amenity === 'kindergarten' || tags.amenity === 'childcare') &&
+      lat !== undefined &&
+      lon !== undefined
+    ) {
       const name = tags['name:ko'] || tags.name || '어린이 보호구역';
-      if (/(초등|유치원|어린이|초교)/u.test(name)) {
+      if (
+        tags.amenity === 'kindergarten' ||
+        tags.amenity === 'childcare' ||
+        /(초등|유치원|어린이|초교)/u.test(name)
+      ) {
         alerts.push({
           id: `osm:school:${el.id}`,
           type: 'SCHOOL_ZONE',
@@ -112,17 +130,21 @@ interface KakaoSchoolResponse {
   }>;
 }
 
-async function queryKakaoSchoolZones(
+async function queryKakaoCategorySchoolZones(
+  categoryCode: 'SC4' | 'PS3',
   point: LatLng,
   radiusM: number,
   config: AppConfig,
 ): Promise<SafetyAlertItem[]> {
   if (!config.kakaoRestApiKey) return [];
   const url = new URL('https://dapi.kakao.com/v2/local/search/category.json');
-  url.searchParams.set('category_group_code', 'SC4');
+  url.searchParams.set('category_group_code', categoryCode);
   url.searchParams.set('x', String(point.lng));
   url.searchParams.set('y', String(point.lat));
-  url.searchParams.set('radius', String(Math.max(400, Math.min(2000, Math.round(radiusM)))));
+  url.searchParams.set(
+    'radius',
+    String(Math.max(400, Math.min(categoryCode === 'PS3' ? 1000 : 2000, Math.round(radiusM)))),
+  );
   url.searchParams.set('sort', 'distance');
   url.searchParams.set('size', '10');
 
@@ -141,15 +163,15 @@ async function queryKakaoSchoolZones(
     const lng = Number(doc.x);
     const name = doc.place_name ?? '';
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || !name) continue;
-    // Only elementary schools & kindergartens enforce 30km/h children's protection zones
-    if (/(초등|유치원|어린이집)/u.test(name)) {
+    // PS3 = 어린이집/유치원 (all 30km/h children's protection zones); SC4 = schools (filter to elementary/kindergarten)
+    if (categoryCode === 'PS3' || /(초등|유치원|어린이집)/u.test(name)) {
       out.push({
-        id: `kakao:sc4:${doc.id ?? name}`,
+        id: `kakao:${categoryCode.toLowerCase()}:${doc.id ?? name}`,
         type: 'SCHOOL_ZONE',
         location: { lat, lng },
         speedLimitKmh: 30,
         name,
-        source: 'KAKAO_SC4',
+        source: categoryCode === 'PS3' ? 'KAKAO_PS3' : 'KAKAO_SC4',
       });
     }
   }
@@ -229,9 +251,10 @@ export async function fetchLiveSafetyNearby(
     };
   }
 
-  const [osmRes, kakaoRes, govRes] = await Promise.allSettled([
+  const [osmRes, kakaoSc4Res, kakaoPs3Res, govRes] = await Promise.allSettled([
     queryOsmSafety(point, radiusM),
-    queryKakaoSchoolZones(point, radiusM, config),
+    queryKakaoCategorySchoolZones('SC4', point, radiusM, config),
+    queryKakaoCategorySchoolZones('PS3', point, radiusM, config),
     queryDataGoKrCameras(point, radiusM, config),
   ]);
 
@@ -250,19 +273,25 @@ export async function fetchLiveSafetyNearby(
       sources.push('OSM_OVERPASS');
     }
   }
-  if (kakaoRes.status === 'fulfilled' && kakaoRes.value.length > 0) {
-    rawAlerts.push(...kakaoRes.value);
+  if (kakaoPs3Res.status === 'fulfilled' && kakaoPs3Res.value.length > 0) {
+    rawAlerts.push(...kakaoPs3Res.value);
+    sources.push('KAKAO_PS3');
+  }
+  if (kakaoSc4Res.status === 'fulfilled' && kakaoSc4Res.value.length > 0) {
+    rawAlerts.push(...kakaoSc4Res.value);
     sources.push('KAKAO_SC4');
   }
 
-  // Deduplicate alerts of the same category within 120m
+  // Deduplicate alerts of the same category (40m for speed bumps, 120m for cameras/school zones)
   const deduped: SafetyAlertItem[] = [];
   for (const item of rawAlerts) {
+    const thresholdM = item.type === 'SPEED_BUMP' ? 40 : 120;
+    const isCamera = (t: SafetyAlertItem['type']) =>
+      t === 'CAMERA_SPEED' || t === 'CAMERA_SIGNAL_SPEED';
     const dup = deduped.some(
       (ex) =>
-        (ex.type === item.type ||
-          (ex.type !== 'SCHOOL_ZONE' && item.type !== 'SCHOOL_ZONE')) &&
-        haversineDistanceM(ex.location, item.location) < 120,
+        (ex.type === item.type || (isCamera(ex.type) && isCamera(item.type))) &&
+        haversineDistanceM(ex.location, item.location) < thresholdM,
     );
     if (!dup) deduped.push(item);
   }

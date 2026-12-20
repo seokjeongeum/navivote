@@ -356,6 +356,7 @@ describe('NaviVote Fastify API proxy', () => {
     const body = res.json();
     assert.equal(body.mode, 'mock');
     assert.ok(body.alerts.some((a: { type: string }) => a.type === 'SCHOOL_ZONE'));
+    assert.ok(body.alerts.some((a: { type: string }) => a.type === 'SPEED_BUMP'));
     assert.ok(body.alerts.some((a: { type: string }) => a.type === 'CAMERA_SIGNAL_SPEED'));
     assert.equal(body.osmMaxSpeedKmh, 30);
   });

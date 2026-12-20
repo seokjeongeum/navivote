@@ -15,6 +15,7 @@ import { voteNextTurn } from './voter';
 
 const OFF_ROUTE_THRESHOLD_M = 45;
 const OFF_ROUTE_STREAK_REQUIRED = 2;
+const OFF_ROUTE_MIN_SPEED_KMH = 8;
 const TURN_APPROACH_RADIUS_M = 35;
 const TURN_PASSED_RADIUS_M = 45;
 const PERIODIC_REFRESH_INTERVAL_MS = 75_000;
@@ -132,10 +133,17 @@ export class NavigationTracker {
     return vote.bucket === 'STRAIGHT' && vote.dissentingProviders.length > 0;
   }
 
-  public onGpsTick(gps: LatLng, nowMs: number, accuracyM?: number): TrackerTickResult {
+  public onGpsTick(
+    gps: LatLng,
+    nowMs: number,
+    accuracyM?: number,
+    speedKmh?: number,
+  ): TrackerTickResult {
     this.lastGpsAtMs = nowMs;
     this.lastAccuracyM = accuracyM;
     const isWeakAccuracy = typeof accuracyM === 'number' && accuracyM > WEAK_GPS_ACCURACY_M;
+    const isStationary =
+      typeof speedKmh === 'number' && Number.isFinite(speedKmh) && speedKmh < OFF_ROUTE_MIN_SPEED_KMH;
     const gpsHealth: GpsHealthStatus = {
       isTunnelOrWeak: isWeakAccuracy,
       staleMs: 0,
@@ -182,14 +190,16 @@ export class NavigationTracker {
       Object.values(snaps)[0] ??
       null;
 
-    // 1. 2-tick off-route check strictly on winning corridor; frozen during weak/tunnel GPS (>120m)
+    // 1. 2-tick off-route check strictly on winning corridor; frozen during weak GPS (>120m) or stationary (<8 km/h)
     const activeLateral = winningSnap?.lateralDistanceM ?? Infinity;
-    if (!isWeakAccuracy) {
+    if (!isWeakAccuracy && !isStationary) {
       if (activeLateral > OFF_ROUTE_THRESHOLD_M) {
         this.offRouteStreak += 1;
       } else {
         this.offRouteStreak = 0;
       }
+    } else if (isStationary) {
+      this.offRouteStreak = 0;
     }
 
     // 2. Check turn completion against active decision point

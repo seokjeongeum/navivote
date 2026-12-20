@@ -1,6 +1,9 @@
 import {
+  bearingDeg,
   buildTrafficColoredSegments,
   computeDynamicDriveZoom,
+  resamplePolylineForward,
+  snapPointToPolyline,
   type LatLng,
   type NormalizedRoute,
   type ProviderId,
@@ -110,6 +113,144 @@ function createChevronImageData(): { width: number; height: number; data: Uint8A
   ctx.stroke();
   const img = ctx.getImageData(0, 0, size, size);
   return { width: size, height: size, data: new Uint8Array(img.data.buffer) };
+}
+
+function createTurnHeadImageData(): { width: number; height: number; data: Uint8Array } | null {
+  if (typeof document === 'undefined') return null;
+  const size = 28;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, size, size);
+  ctx.beginPath();
+  ctx.moveTo(14, 3);
+  ctx.lineTo(24, 22);
+  ctx.lineTo(14, 17);
+  ctx.lineTo(4, 22);
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 2.6;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.fill();
+  const img = ctx.getImageData(0, 0, size, size);
+  return { width: size, height: size, data: new Uint8Array(img.data.buffer) };
+}
+
+function buildOffroadConnectorGeoJson(
+  vehiclePosition: LatLng | null | undefined,
+  routes: NormalizedRoute[],
+  winningProvider: ProviderId | null | undefined,
+) {
+  if (!vehiclePosition || routes.length === 0) {
+    return { type: 'FeatureCollection' as const, features: [] };
+  }
+  const winner =
+    routes.find((r) => r.provider === winningProvider) ?? (routes.length === 1 ? routes[0] : null);
+  if (!winner || winner.polyline.length < 2) {
+    return { type: 'FeatureCollection' as const, features: [] };
+  }
+  const snap = snapPointToPolyline(
+    vehiclePosition,
+    winner.polyline,
+    winner.cumulativeDistancesM,
+    winner.summary.totalDurationSec,
+  );
+  if (!Number.isFinite(snap.lateralDistanceM) || snap.lateralDistanceM <= 18) {
+    return { type: 'FeatureCollection' as const, features: [] };
+  }
+  return {
+    type: 'FeatureCollection' as const,
+    features: [
+      {
+        type: 'Feature' as const,
+        properties: {},
+        geometry: {
+          type: 'LineString' as const,
+          coordinates: [
+            [vehiclePosition.lng, vehiclePosition.lat],
+            [snap.snappedPoint.lng, snap.snappedPoint.lat],
+          ],
+        },
+      },
+    ],
+  };
+}
+
+function buildTurnArrowGeoJson(
+  decisionPoint: LatLng | null | undefined,
+  routes: NormalizedRoute[],
+  winningProvider: ProviderId | null | undefined,
+) {
+  const emptyLine = { type: 'FeatureCollection' as const, features: [] };
+  const emptyHead = { type: 'FeatureCollection' as const, features: [] };
+  if (!decisionPoint || routes.length === 0) {
+    return { line: emptyLine, head: emptyHead };
+  }
+  const winner =
+    routes.find((r) => r.provider === winningProvider) ?? (routes.length === 1 ? routes[0] : null);
+  if (!winner || winner.polyline.length < 2) {
+    return { line: emptyLine, head: emptyHead };
+  }
+  const totalLen = winner.cumulativeDistancesM[winner.cumulativeDistancesM.length - 1] ?? 0;
+  if (totalLen < 40) return { line: emptyLine, head: emptyHead };
+
+  const snap = snapPointToPolyline(
+    decisionPoint,
+    winner.polyline,
+    winner.cumulativeDistancesM,
+    winner.summary.totalDurationSec,
+  );
+  if (snap.lateralDistanceM > 60) return { line: emptyLine, head: emptyHead };
+
+  const startM = Math.max(0, snap.progressAlongRouteM - 38);
+  const lengthM = Math.min(76, totalLen - startM);
+  if (lengthM < 18) return { line: emptyLine, head: emptyHead };
+
+  const pts = resamplePolylineForward(
+    winner.polyline,
+    winner.cumulativeDistancesM,
+    startM,
+    6,
+    lengthM,
+  ).map((r) => r.point);
+  if (pts.length < 2) return { line: emptyLine, head: emptyHead };
+
+  const last = pts[pts.length - 1];
+  const prev = pts[pts.length - 2];
+  const bearing = bearingDeg(prev, last);
+
+  return {
+    line: {
+      type: 'FeatureCollection' as const,
+      features: [
+        {
+          type: 'Feature' as const,
+          properties: {},
+          geometry: {
+            type: 'LineString' as const,
+            coordinates: pts.map((p) => [p.lng, p.lat]),
+          },
+        },
+      ],
+    },
+    head: {
+      type: 'FeatureCollection' as const,
+      features: [
+        {
+          type: 'Feature' as const,
+          properties: { bearing },
+          geometry: {
+            type: 'Point' as const,
+            coordinates: [last.lng, last.lat],
+          },
+        },
+      ],
+    },
+  };
 }
 
 function collectBoundsPoints(props: MapCanvasProps): LatLng[] {
@@ -552,6 +693,8 @@ export function MapCanvas(props: MapCanvasProps) {
   // Latest prop refs for style.load callbacks
   const routesRef = useRef(routes);
   const winningProviderRef = useRef(winningProvider);
+  const decisionPointRef = useRef(decisionPoint);
+  const vehiclePositionRef = useRef(vehiclePosition);
   const trafficColorRouteRef = useRef(trafficColorRoute);
   const themeRef = useRef(theme);
   const onPinDropRef = useRef(onPinDrop);
@@ -561,6 +704,8 @@ export function MapCanvas(props: MapCanvasProps) {
 
   routesRef.current = routes;
   winningProviderRef.current = winningProvider;
+  decisionPointRef.current = decisionPoint;
+  vehiclePositionRef.current = vehiclePosition;
   trafficColorRouteRef.current = trafficColorRoute;
   themeRef.current = theme;
   onPinDropRef.current = onPinDrop;
@@ -572,11 +717,44 @@ export function MapCanvas(props: MapCanvasProps) {
   const [retryToken, setRetryToken] = useState(0);
   const [mapReady, setMapReady] = useState(false);
 
-  // Add/update custom vector/traffic/3D-building layers safely on every style.load
+  // Add/update custom vector/traffic/3D-building/Korean-label layers safely on every style.load
   const syncStyleLayers = (map: maplibregl.Map, mode: RenderMode) => {
     const activeTheme = themeRef.current;
 
-    // Inject 3D buildings into dark OpenFreeMap style (liberty already includes building-3d)
+    // 1. Force pure Korean vector labels (avoid Romanized English 'DONGTANSILLICHEON-RO') & soften 3D buildings
+    if (mode === 'vector') {
+      try {
+        const styleLayers = map.getStyle()?.layers ?? [];
+        for (const layer of styleLayers) {
+          if (
+            layer.type === 'symbol' &&
+            layer.layout &&
+            'text-field' in layer.layout &&
+            !/(shield|motorway|housenumber|routes-winner-arrows|turn-arrow)/i.test(layer.id)
+          ) {
+            map.setLayoutProperty(layer.id, 'text-field', [
+              'coalesce',
+              ['get', 'name:ko'],
+              ['get', 'name:nonlatin'],
+              ['get', 'name'],
+              ['get', 'name:latin'],
+            ]);
+          }
+        }
+        if (map.getLayer('building-3d')) {
+          map.setPaintProperty(
+            'building-3d',
+            'fill-extrusion-opacity',
+            activeTheme === 'day' ? 0.34 : 0.42,
+          );
+          map.setLayerZoomRange('building-3d', 15, 24);
+        }
+      } catch {
+        // Ignore if style schema differs
+      }
+    }
+
+    // 2. Inject subtle 3D buildings into dark OpenFreeMap style (liberty already includes building-3d)
     if (
       mode === 'vector' &&
       activeTheme === 'night' &&
@@ -592,7 +770,7 @@ export function MapCanvas(props: MapCanvasProps) {
             type: 'fill-extrusion',
             source: 'openmaptiles',
             'source-layer': 'building',
-            minzoom: 14,
+            minzoom: 15,
             paint: {
               'fill-extrusion-color': [
                 'interpolate',
@@ -607,7 +785,7 @@ export function MapCanvas(props: MapCanvasProps) {
               ],
               'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 14],
               'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-              'fill-extrusion-opacity': 0.72,
+              'fill-extrusion-opacity': 0.42,
             },
           },
           firstSymbolId,
@@ -617,12 +795,22 @@ export function MapCanvas(props: MapCanvasProps) {
       }
     }
 
-    // Register chevron image for directional arrows along winning route
+    // 3. Register chevron & corner turn arrowhead images
     if (!map.hasImage('nv-chevron')) {
       const chevron = createChevronImageData();
       if (chevron) {
         try {
           map.addImage('nv-chevron', chevron);
+        } catch {
+          // Ignore duplicate addImage race
+        }
+      }
+    }
+    if (!map.hasImage('nv-turn-head')) {
+      const head = createTurnHeadImageData();
+      if (head) {
+        try {
+          map.addImage('nv-turn-head', head);
         } catch {
           // Ignore duplicate addImage race
         }
@@ -635,6 +823,34 @@ export function MapCanvas(props: MapCanvasProps) {
       winningProviderRef.current,
       trafficColorRouteRef.current,
     );
+    const connectorData = buildOffroadConnectorGeoJson(
+      vehiclePositionRef.current,
+      routesRef.current,
+      winningProviderRef.current,
+    );
+    const turnArrow = buildTurnArrowGeoJson(
+      decisionPointRef.current,
+      routesRef.current,
+      winningProviderRef.current,
+    );
+
+    if (!map.getSource('offroad-connector')) {
+      map.addSource('offroad-connector', { type: 'geojson', data: connectorData });
+      map.addLayer({
+        id: 'offroad-connector-line',
+        type: 'line',
+        source: 'offroad-connector',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': activeTheme === 'day' ? '#64748b' : '#cbd5e1',
+          'line-width': 3,
+          'line-opacity': 0.85,
+          'line-dasharray': [2, 2],
+        },
+      });
+    } else {
+      (map.getSource('offroad-connector') as maplibregl.GeoJSONSource).setData(connectorData);
+    }
 
     if (!map.getSource('routes')) {
       map.addSource('routes', { type: 'geojson', data: routesData });
@@ -731,6 +947,60 @@ export function MapCanvas(props: MapCanvasProps) {
       } catch {
         // Ignore symbol placement failure on unsupported styles
       }
+    }
+
+    // 4. Bold white corner turn arrow on the road around upcoming decisionPoint (like KakaoNavi / Naver Maps)
+    if (!map.getSource('turn-arrow-line')) {
+      map.addSource('turn-arrow-line', { type: 'geojson', data: turnArrow.line });
+      map.addLayer({
+        id: 'turn-arrow-casing',
+        type: 'line',
+        source: 'turn-arrow-line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#0f172a',
+          'line-width': 11,
+          'line-opacity': 0.88,
+        },
+      });
+      map.addLayer({
+        id: 'turn-arrow-body',
+        type: 'line',
+        source: 'turn-arrow-line',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': 6.5,
+          'line-opacity': 0.98,
+        },
+      });
+    } else {
+      (map.getSource('turn-arrow-line') as maplibregl.GeoJSONSource).setData(turnArrow.line);
+    }
+
+    if (!map.getSource('turn-arrow-head')) {
+      map.addSource('turn-arrow-head', { type: 'geojson', data: turnArrow.head });
+      if (map.hasImage('nv-turn-head')) {
+        try {
+          map.addLayer({
+            id: 'turn-arrow-head-symbol',
+            type: 'symbol',
+            source: 'turn-arrow-head',
+            layout: {
+              'icon-image': 'nv-turn-head',
+              'icon-size': 0.85,
+              'icon-rotate': ['get', 'bearing'],
+              'icon-rotation-alignment': 'map',
+              'icon-allow-overlap': true,
+              'icon-ignore-placement': true,
+            },
+          });
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      (map.getSource('turn-arrow-head') as maplibregl.GeoJSONSource).setData(turnArrow.head);
     }
   };
 
@@ -933,12 +1203,15 @@ export function MapCanvas(props: MapCanvasProps) {
       );
     });
 
-    safetyAlerts.slice(0, 12).forEach((alert) => {
+    safetyAlerts.slice(0, 14).forEach((alert) => {
       const el = document.createElement('div');
       const isSchool = alert.type === 'SCHOOL_ZONE';
+      const isBump = alert.type === 'SPEED_BUMP';
       el.innerHTML = isSchool
-        ? `<div title="${alert.name}" style="width:24px;height:24px;border-radius:6px;background:#facc15;color:#0f172a;font-size:10px;font-weight:900;border:2px solid #a16207;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.4)">${alert.speedLimitKmh}</div>`
-        : `<div title="${alert.name}" style="width:24px;height:24px;border-radius:999px;background:#ffffff;color:#0f172a;font-size:10px;font-weight:900;border:3px solid #ef4444;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.45)">${alert.speedLimitKmh}</div>`;
+        ? `<div title="${alert.name}" style="width:24px;height:24px;border-radius:6px;background:#facc15;color:#0f172a;font-size:10px;font-weight:900;border:2px solid #dc2626;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.4)">30</div>`
+        : isBump
+          ? `<div title="${alert.name}" style="width:20px;height:20px;border-radius:5px;background:#facc15;color:#0f172a;font-size:10px;font-weight:900;border:2px solid #dc2626;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 5px rgba(0,0,0,0.35)">▲</div>`
+          : `<div title="${alert.name}" style="width:24px;height:24px;border-radius:999px;background:#ffffff;color:#0f172a;font-size:10px;font-weight:900;border:3px solid #ef4444;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.45)">${alert.speedLimitKmh}</div>`;
       dynamicMarkersRef.current.push(
         new maplibregl.Marker({ element: el })
           .setLngLat([alert.location.lng, alert.location.lat])

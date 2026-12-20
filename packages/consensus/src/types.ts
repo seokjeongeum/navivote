@@ -51,9 +51,18 @@ export interface TrafficColoredSegment {
   coordinates: LatLng[];
 }
 
-export type SafetyAlertType = 'CAMERA_SPEED' | 'CAMERA_SIGNAL_SPEED' | 'SCHOOL_ZONE';
+export type SafetyAlertType =
+  | 'CAMERA_SPEED'
+  | 'CAMERA_SIGNAL_SPEED'
+  | 'SCHOOL_ZONE'
+  | 'SPEED_BUMP';
 
-export type SafetyAlertSource = 'OSM_OVERPASS' | 'KAKAO_SC4' | 'DATA_GO_KR' | 'MOCK_FIXTURE';
+export type SafetyAlertSource =
+  | 'OSM_OVERPASS'
+  | 'KAKAO_SC4'
+  | 'KAKAO_PS3'
+  | 'DATA_GO_KR'
+  | 'MOCK_FIXTURE';
 
 export interface SafetyAlertItem {
   id: string;
@@ -78,6 +87,7 @@ export interface SafetyEvaluationResult {
   inSchoolZone: boolean;
   upcomingCamera: ActiveSafetyAlert | null;
   upcomingSchoolZone: ActiveSafetyAlert | null;
+  upcomingSpeedBump: ActiveSafetyAlert | null;
   overspeedLevel: OverspeedLevel;
   overspeedDeltaKmh: number;
   primaryAlertKo: string | null;

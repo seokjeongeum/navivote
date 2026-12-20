@@ -55,13 +55,15 @@ export function evaluateSafetyAlerts(params: EvaluateSafetyParams): SafetyEvalua
   const isStationary = speedKmh < 5;
   let nearestCamera: ActiveSafetyAlert | null = null;
   let nearestSchool: ActiveSafetyAlert | null = null;
+  let nearestSpeedBump: ActiveSafetyAlert | null = null;
   let inSchoolZone = false;
 
   for (const item of alerts) {
     const distM = haversineDistanceM(position, item.location);
     if (!Number.isFinite(distM) || distM > maxLookaheadM) continue;
 
-    if (item.type === 'SCHOOL_ZONE' && distM <= 150) {
+    // Korean 어린이 보호구역 extends up to 300m around elementary schools/daycares/kindergartens
+    if (item.type === 'SCHOOL_ZONE' && distM <= 180) {
       inSchoolZone = true;
     }
 
@@ -70,7 +72,7 @@ export function evaluateSafetyAlerts(params: EvaluateSafetyParams): SafetyEvalua
     const angleDiff = Math.abs(signedAngleDiffDeg(headingDeg, bearingToItem));
     const inCorridor =
       distM <= 55 ||
-      (isStationary && distM <= 180) ||
+      (isStationary && distM <= 220) ||
       angleDiff <= 55;
 
     if (!inCorridor) continue;
@@ -87,6 +89,10 @@ export function evaluateSafetyAlerts(params: EvaluateSafetyParams): SafetyEvalua
     if (item.type === 'SCHOOL_ZONE') {
       if (!nearestSchool || distM < nearestSchool.distanceM) {
         nearestSchool = { item, distanceM: Math.round(distM) };
+      }
+    } else if (item.type === 'SPEED_BUMP') {
+      if (distM <= 250 && (!nearestSpeedBump || distM < nearestSpeedBump.distanceM)) {
+        nearestSpeedBump = { item, distanceM: Math.round(distM) };
       }
     } else {
       if (!nearestCamera || distM < nearestCamera.distanceM) {
@@ -106,7 +112,7 @@ export function evaluateSafetyAlerts(params: EvaluateSafetyParams): SafetyEvalua
     speedLimitKmh = nearestCamera.item.speedLimitKmh;
     limitSource = 'CAMERA';
   }
-  if (inSchoolZone || (nearestSchool && nearestSchool.distanceM <= 250)) {
+  if (inSchoolZone || (nearestSchool && nearestSchool.distanceM <= 280)) {
     speedLimitKmh = Math.min(speedLimitKmh, 30);
     limitSource = 'SCHOOL_ZONE';
   }
@@ -128,6 +134,8 @@ export function evaluateSafetyAlerts(params: EvaluateSafetyParams): SafetyEvalua
     primaryAlertKo = `${nearestCamera.distanceM}m 앞 ${kind} (${nearestCamera.item.speedLimitKmh}km/h)`;
   } else if (nearestSchool) {
     primaryAlertKo = `${nearestSchool.distanceM}m 앞 어린이 보호구역 (30km/h)`;
+  } else if (nearestSpeedBump) {
+    primaryAlertKo = `${nearestSpeedBump.distanceM}m 앞 과속방지턱`;
   }
 
   return {
@@ -136,6 +144,7 @@ export function evaluateSafetyAlerts(params: EvaluateSafetyParams): SafetyEvalua
     inSchoolZone,
     upcomingCamera: nearestCamera,
     upcomingSchoolZone: nearestSchool,
+    upcomingSpeedBump: nearestSpeedBump,
     overspeedLevel,
     overspeedDeltaKmh,
     primaryAlertKo,

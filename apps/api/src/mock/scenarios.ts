@@ -1128,7 +1128,23 @@ export function searchMockNearbyCategory(
 }
 
 const MOCK_SAFETY_FIXTURES: SafetyAlertItem[] = [
-  // Dongtan 9-dong real-drive fixtures
+  // Dongtan 9-dong real-drive fixtures (4105동 앞 시립도담어린이집 30 + 과속방지턱 105m + 동탄신리천로 단속 50)
+  {
+    id: 'mock:school-dodam-daycare',
+    type: 'SCHOOL_ZONE',
+    location: { lat: 37.17535, lng: 127.1333 },
+    speedLimitKmh: 30,
+    name: '시립도담어린이집 어린이 보호구역',
+    source: 'MOCK_FIXTURE',
+  },
+  {
+    id: 'mock:bump-dongtan-4105',
+    type: 'SPEED_BUMP',
+    location: { lat: 37.1759, lng: 127.13325 },
+    speedLimitKmh: 30,
+    name: '동탄신리천로 과속방지턱',
+    source: 'MOCK_FIXTURE',
+  },
   {
     id: 'mock:school-shindong-es',
     type: 'SCHOOL_ZONE',
