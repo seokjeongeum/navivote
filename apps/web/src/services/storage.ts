@@ -1,4 +1,4 @@
-import { DEFAULT_PRIORITY_ORDER } from '@navivote/consensus';
+import { DEFAULT_PRIORITY_ORDER, type LatLng } from '@navivote/consensus';
 import type { AppSettings, DiagChecklist, FavoritePlace, RecentPlace, VoteLogEntry } from '../types/app';
 
 const KEYS = {
@@ -34,20 +34,56 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export const DEFAULT_FAVORITES: FavoritePlace[] = [
   {
+    id: 'slot:home',
     slot: 'home',
     label: '집',
-    name: '판교역 신분당선',
-    address: '경기 성남시 분당구 판교역로 160',
-    location: { lat: 37.39476, lng: 127.11121 },
+    name: '',
+    address: '',
+    location: null,
   },
   {
+    id: 'slot:work',
     slot: 'work',
     label: '회사',
-    name: '여의도 IFC몰',
-    address: '서울 영등포구 국제금융로 10',
-    location: { lat: 37.52516, lng: 126.9255 },
+    name: '',
+    address: '',
+    location: null,
   },
 ];
+
+export function isFavoriteRegistered(
+  fav: FavoritePlace,
+): fav is FavoritePlace & { location: LatLng } {
+  return (
+    fav.location !== null &&
+    typeof fav.location.lat === 'number' &&
+    typeof fav.location.lng === 'number' &&
+    Number.isFinite(fav.location.lat) &&
+    Number.isFinite(fav.location.lng) &&
+    fav.name.trim().length > 0
+  );
+}
+
+function isLegacyHardcodedFavorite(fav: FavoritePlace): boolean {
+  if (!fav.location) return false;
+  if (
+    fav.slot === 'home' &&
+    fav.name === '판교역 신분당선' &&
+    Math.abs(fav.location.lat - 37.39476) < 0.0002 &&
+    Math.abs(fav.location.lng - 127.11121) < 0.0002
+  ) {
+    return true;
+  }
+  if (
+    fav.slot === 'work' &&
+    fav.name === '여의도 IFC몰' &&
+    Math.abs(fav.location.lat - 37.52516) < 0.0002 &&
+    Math.abs(fav.location.lng - 126.9255) < 0.0002
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function safeRead<T>(key: string, fallback: T): T {
   try {
@@ -92,8 +128,40 @@ export function saveSettings(settings: AppSettings): void {
 }
 
 export function loadFavorites(): FavoritePlace[] {
-  const saved = safeRead<FavoritePlace[]>(KEYS.favorites, DEFAULT_FAVORITES);
-  return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_FAVORITES;
+  const saved = safeRead<FavoritePlace[] | null>(KEYS.favorites, null);
+  if (!Array.isArray(saved) || saved.length === 0) {
+    return DEFAULT_FAVORITES.map((f) => ({ ...f }));
+  }
+
+  let migrated = false;
+  let home: FavoritePlace = { ...DEFAULT_FAVORITES[0] };
+  let work: FavoritePlace = { ...DEFAULT_FAVORITES[1] };
+  const customs: FavoritePlace[] = [];
+
+  for (const item of saved) {
+    if (!item || typeof item !== 'object') continue;
+    if (isLegacyHardcodedFavorite(item)) {
+      migrated = true;
+      continue;
+    }
+    if (item.slot === 'home') {
+      home = { ...item, id: item.id ?? 'slot:home', slot: 'home', label: item.label || '집' };
+    } else if (item.slot === 'work') {
+      work = { ...item, id: item.id ?? 'slot:work', slot: 'work', label: item.label || '회사' };
+    } else if (isFavoriteRegistered(item)) {
+      customs.push({
+        ...item,
+        id: item.id ?? `custom:${item.name}:${item.location.lat.toFixed(4)}`,
+        slot: 'custom',
+      });
+    }
+  }
+
+  const normalized = [home, work, ...customs];
+  if (migrated) {
+    safeWrite(KEYS.favorites, normalized);
+  }
+  return normalized;
 }
 
 export function saveFavorites(favorites: FavoritePlace[]): void {

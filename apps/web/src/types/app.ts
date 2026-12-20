@@ -41,7 +41,7 @@ export interface FavoritePlace {
   label: string;
   name: string;
   address: string;
-  location: LatLng;
+  location: LatLng | null;
 }
 
 export interface RecentPlace {

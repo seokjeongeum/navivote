@@ -1441,3 +1441,72 @@ select {
     transform: scale(1.06);
   }
 }
+
+/* ===== Phase 12 Favorite Registration & Editor UX ===== */
+.favorite-card-unset {
+  border-style: dashed !important;
+  border-color: rgba(96, 165, 250, 0.45) !important;
+  background: rgba(15, 23, 42, 0.55) !important;
+}
+
+.favorite-editor-modal {
+  max-height: 86dvh;
+  overflow-y: auto;
+}
+
+.favorite-selected-box {
+  background: rgba(11, 18, 34, 0.72);
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.favorite-selected-box.filled {
+  border-style: solid;
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.fav-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.fav-search-item {
+  border: 1px solid var(--border);
+  background: rgba(11, 18, 34, 0.8);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.fav-search-item:hover {
+  border-color: #60a5fa;
+  background: rgba(37, 99, 235, 0.14);
+}
+
+.preview-star-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card-elevated);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.preview-star-btn.saved {
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.14);
+}

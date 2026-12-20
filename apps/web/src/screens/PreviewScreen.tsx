@@ -1,5 +1,5 @@
 import { PROVIDER_LABEL_KO, type RoutePreference } from '@navivote/consensus';
-import { ArrowLeft, GitCompareArrows, ListOrdered, MapPin, Navigation, PlayCircle } from 'lucide-react';
+import { ArrowLeft, GitCompareArrows, ListOrdered, MapPin, Navigation, PlayCircle, Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { DeepLinkBar } from '../components/DeepLinkBar';
 import { MapCanvas } from '../components/MapCanvas';
@@ -20,6 +20,8 @@ import type { AppSettings, ConsensusResponse, DriveMode, TripPlan } from '../typ
 interface PreviewScreenProps {
   trip: TripPlan;
   settings: AppSettings;
+  isDestinationFavorite: boolean;
+  onToggleDestinationFavorite: () => void;
   onUpdateTripPlan: (next: TripPlan) => void;
   onBack: () => void;
   onStartDrive: (driveMode: DriveMode) => void;
@@ -31,6 +33,8 @@ const CACHE_TTL_MS = 60_000;
 export function PreviewScreen({
   trip,
   settings,
+  isDestinationFavorite,
+  onToggleDestinationFavorite,
   onUpdateTripPlan,
   onBack,
   onStartDrive,
@@ -138,9 +142,24 @@ export function PreviewScreen({
         <div className="muted" style={{ fontSize: 12 }}>
           {trip.originName} →
         </div>
-        <h2 style={{ margin: '2px 0 0', fontSize: 20, fontWeight: 800 }}>
-          {trip.destinationName}
-        </h2>
+        <div className="row-between" style={{ marginTop: 2 }}>
+          <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, minWidth: 0 }}>
+            {trip.destinationName}
+          </h2>
+          <button
+            type="button"
+            className={`preview-star-btn ${isDestinationFavorite ? 'saved' : ''}`}
+            onClick={onToggleDestinationFavorite}
+            aria-label={isDestinationFavorite ? '즐겨찾기 해제' : '즐겨찾기 저장'}
+            title={isDestinationFavorite ? '자주 가는 곳에 저장됨 (탭해 해제)' : '자주 가는 곳에 저장'}
+          >
+            <Star
+              size={17}
+              fill={isDestinationFavorite ? '#fbbf24' : 'none'}
+              color={isDestinationFavorite ? '#fbbf24' : '#94a3b8'}
+            />
+          </button>
+        </div>
         {trip.waypoints.length > 0 && (
           <div className="row" style={{ flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
             {trip.waypoints.map((wp, idx) => (

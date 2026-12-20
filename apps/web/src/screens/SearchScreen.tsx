@@ -28,10 +28,15 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FavoriteEditorModal,
+  type FavoriteEditorDraft,
+} from '../components/FavoriteEditorModal';
 import { MapCanvas } from '../components/MapCanvas';
 import { reverseGeocode, searchPlaces } from '../services/apiClient';
 import { formatDistanceKo, PREFERENCE_LABEL_KO } from '../services/format';
 import { getCurrentPlatformPosition, isNativeRuntime } from '../services/platform';
+import { isFavoriteRegistered } from '../services/storage';
 import { isVoiceSearchSupported, startKoreanVoiceSearch } from '../services/voiceSearch';
 import type {
   AppSettings,
@@ -68,7 +73,7 @@ interface SearchScreenProps {
   }) => void;
 }
 
-type PickMode = 'destination' | 'origin' | 'waypoint' | { editFavoriteIndex: number };
+type PickMode = 'destination' | 'origin' | 'waypoint';
 
 const DEFAULT_ORIGIN: LatLng = { lat: 37.49795, lng: 127.02763 }; // 강남역 기본 출발지
 const ALL_PREFERENCES: RoutePreference[] = [
@@ -111,13 +116,7 @@ export function SearchScreen({
   const [waypoints, setWaypoints] = useState<WaypointInput[]>([]);
   const [pickMode, setPickMode] = useState<PickMode>('destination');
   const [editingFavorites, setEditingFavorites] = useState(false);
-  const [addFavOpen, setAddFavOpen] = useState(false);
-  const [newFavLabel, setNewFavLabel] = useState('');
-  const [newFavPlace, setNewFavPlace] = useState<{
-    name: string;
-    address: string;
-    location: LatLng;
-  } | null>(null);
+  const [favDraft, setFavDraft] = useState<FavoriteEditorDraft | null>(null);
 
   const [listeningVoice, setListeningVoice] = useState(false);
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
@@ -164,6 +163,7 @@ export function SearchScreen({
     const seen = new Set<string>();
     const list: Array<{ id: string; name: string; address: string; location: LatLng; tag: string }> = [];
     for (const fav of favorites) {
+      if (!isFavoriteRegistered(fav)) continue;
       if (
         fav.label.toLowerCase().includes(q) ||
         fav.name.toLowerCase().includes(q) ||
@@ -308,18 +308,6 @@ export function SearchScreen({
       setPickMode('destination');
       return;
     }
-    if (typeof pickMode === 'object' && 'editFavoriteIndex' in pickMode) {
-      const idx = pickMode.editFavoriteIndex;
-      const updated = favorites.map((f, i) =>
-        i === idx
-          ? { ...f, name: place.name, address: place.address, location: place.location }
-          : f,
-      );
-      onUpdateFavorites(updated);
-      setPickMode('destination');
-      setEditingFavorites(false);
-      return;
-    }
     onSelectDestination({
       name: place.name,
       address: place.address,
@@ -332,29 +320,40 @@ export function SearchScreen({
   };
 
   const openAddFavoriteForPlace = (place: { name: string; address: string; location: LatLng }) => {
-    setNewFavPlace(place);
-    setNewFavLabel(place.name.slice(0, 10));
-    setAddFavOpen(true);
+    setFavDraft({
+      mode: 'create',
+      slot: 'custom',
+      label: place.name.slice(0, 10),
+      name: place.name,
+      address: place.address,
+      location: place.location,
+    });
   };
 
-  const saveNewFavorite = () => {
-    if (!newFavPlace) return;
-    const label = newFavLabel.trim() || newFavPlace.name.slice(0, 8);
-    const next: FavoritePlace[] = [
-      ...favorites,
-      {
-        id: `custom:${Date.now()}`,
-        slot: 'custom',
-        label,
-        name: newFavPlace.name,
-        address: newFavPlace.address,
-        location: newFavPlace.location,
-      },
-    ];
-    onUpdateFavorites(next);
-    setAddFavOpen(false);
-    setNewFavPlace(null);
-    setNewFavLabel('');
+  const handleSaveFavorite = (next: FavoritePlace, editIndex?: number) => {
+    if (editIndex !== undefined && editIndex >= 0 && editIndex < favorites.length) {
+      const existing = favorites[editIndex];
+      const updated = favorites.map((f, i) =>
+        i === editIndex ? { ...next, id: existing.id ?? next.id } : f,
+      );
+      onUpdateFavorites(updated);
+    } else {
+      onUpdateFavorites([...favorites, next]);
+    }
+    setFavDraft(null);
+  };
+
+  const handleResetSlot = (editIndex: number) => {
+    const updated = favorites.map((f, i) =>
+      i === editIndex ? { ...f, name: '', address: '', location: null } : f,
+    );
+    onUpdateFavorites(updated);
+    setFavDraft(null);
+  };
+
+  const handleDeleteCustom = (editIndex: number) => {
+    onUpdateFavorites(favorites.filter((_, i) => i !== editIndex));
+    setFavDraft(null);
   };
 
   const serverConnected = health !== null;
@@ -367,9 +366,7 @@ export function SearchScreen({
       ? '출발지 변경 모드 — 검색 결과·즐겨찾기·지도 핀을 탭하면 출발지로 설정됩니다.'
       : pickMode === 'waypoint'
         ? `경유지 추가 모드 (${waypoints.length}/3) — 장소를 탭하면 경유지에 추가됩니다.`
-        : typeof pickMode === 'object'
-          ? `"${favorites[pickMode.editFavoriteIndex]?.label}" 장소 변경 모드 — 새 위치를 선택해 주세요.`
-          : null;
+        : null;
 
   return (
     <div className="screen-scroll">
@@ -770,72 +767,113 @@ export function SearchScreen({
       <div>
         <div className="row-between" style={{ marginBottom: 8 }}>
           <p className="section-label" style={{ margin: 0 }}>자주 가는 곳</p>
-          <button
-            type="button"
-            className="btn btn-sm"
-            style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
-            onClick={() => setEditingFavorites((v) => !v)}
-          >
-            <Edit3 size={11} /> {editingFavorites ? '완료' : '편집'}
-          </button>
+          <div className="row" style={{ gap: 5 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
+              onClick={() =>
+                setFavDraft({
+                  mode: 'create',
+                  slot: 'custom',
+                  label: '',
+                  name: '',
+                  address: '',
+                  location: null,
+                })
+              }
+            >
+              <Plus size={11} /> 추가
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${editingFavorites ? 'btn-primary' : ''}`}
+              style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
+              onClick={() => setEditingFavorites((v) => !v)}
+            >
+              <Edit3 size={11} /> {editingFavorites ? '완료' : '편집'}
+            </button>
+          </div>
         </div>
 
         <div className="favorites-grid">
-          {favorites.map((fav, idx) => (
-            <div key={fav.id ?? `${fav.slot}-${idx}`} className="favorite-item-wrap">
-              <button
-                type="button"
-                className="btn"
-                style={{ width: '100%', justifyContent: 'flex-start', paddingRight: editingFavorites ? 54 : 12 }}
-                disabled={loadingRoute}
-                onClick={() => {
-                  if (editingFavorites) {
-                    setPickMode({ editFavoriteIndex: idx });
-                  } else {
-                    handlePickedPlace({
-                      name: fav.name,
-                      address: fav.address,
-                      location: fav.location,
-                    });
-                  }
-                }}
-              >
-                {fav.slot === 'home' ? (
-                  <Home size={16} />
-                ) : fav.slot === 'work' ? (
-                  <Briefcase size={16} />
-                ) : (
-                  <Star size={16} color="#fbbf24" />
-                )}
-                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0 }}>
-                  <span style={{ fontSize: 13 }}>{fav.label}</span>
-                  <span
-                    className="muted"
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 500,
-                      maxWidth: 112,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {editingFavorites ? '탭해 위치 변경' : fav.name}
-                  </span>
-                </span>
-              </button>
-              {editingFavorites && fav.slot === 'custom' && (
+          {favorites.map((fav, idx) => {
+            const registered = isFavoriteRegistered(fav);
+            return (
+              <div key={fav.id ?? `${fav.slot}-${idx}`} className="favorite-item-wrap">
                 <button
                   type="button"
-                  className="fav-delete-btn"
-                  aria-label={`${fav.label} 삭제`}
-                  onClick={() => onUpdateFavorites(favorites.filter((_, i) => i !== idx))}
+                  className={`btn ${!registered ? 'favorite-card-unset' : ''}`}
+                  style={{
+                    width: '100%',
+                    justifyContent: 'flex-start',
+                    paddingRight: editingFavorites && fav.slot === 'custom' ? 46 : 12,
+                  }}
+                  disabled={loadingRoute}
+                  onClick={() => {
+                    if (editingFavorites || !registered) {
+                      setFavDraft({
+                        mode: 'edit',
+                        editIndex: idx,
+                        slot: fav.slot,
+                        label: fav.label,
+                        name: fav.name,
+                        address: fav.address,
+                        location: fav.location,
+                      });
+                    } else {
+                      handlePickedPlace({
+                        name: fav.name,
+                        address: fav.address,
+                        location: fav.location,
+                      });
+                    }
+                  }}
                 >
-                  <Trash2 size={13} />
+                  {fav.slot === 'home' ? (
+                    <Home size={16} color={registered ? undefined : '#60a5fa'} />
+                  ) : fav.slot === 'work' ? (
+                    <Briefcase size={16} color={registered ? undefined : '#60a5fa'} />
+                  ) : (
+                    <Star size={16} color="#fbbf24" />
+                  )}
+                  <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0 }}>
+                    <span style={{ fontSize: 13 }}>{fav.label}</span>
+                    <span
+                      className="muted"
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 500,
+                        color: !registered ? '#93c5fd' : undefined,
+                        maxWidth: 112,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {editingFavorites
+                        ? registered
+                          ? '탭해 수정·초기화'
+                          : '+ 탭하여 등록'
+                        : registered
+                          ? fav.name
+                          : '+ 탭하여 등록'}
+                    </span>
+                  </span>
                 </button>
-              )}
-            </div>
-          ))}
+                {editingFavorites && fav.slot === 'custom' && (
+                  <button
+                    type="button"
+                    className="fav-delete-btn"
+                    aria-label={`${fav.label} 삭제`}
+                    onClick={() => onUpdateFavorites(favorites.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -970,9 +1008,7 @@ export function SearchScreen({
                 ? '핀을 출발지로 설정'
                 : pickMode === 'waypoint'
                   ? '핀을 경유지로 추가'
-                  : typeof pickMode === 'object'
-                    ? '핀으로 즐겨찾기 변경'
-                    : '선택한 핀으로 다수결 비교'}
+                  : '선택한 핀으로 다수결 비교'}
             </button>
             <button
               type="button"
@@ -996,37 +1032,16 @@ export function SearchScreen({
         기본 우선순위: {DEFAULT_PRIORITY_ORDER.map((p) => PROVIDER_LABEL_KO[p]).join(' > ')}
       </div>
 
-      {/* Add Custom Favorite Modal */}
-      {addFavOpen && newFavPlace && (
-        <div className="sheet-backdrop center" onClick={() => setAddFavOpen(false)}>
-          <div className="arrival-modal-card" style={{ textAlign: 'left', alignItems: 'stretch' }} onClick={(e) => e.stopPropagation()}>
-            <div className="row-between">
-              <strong style={{ fontSize: 15 }}>즐겨찾기 저장</strong>
-              <button type="button" className="icon-close-btn" onClick={() => setAddFavOpen(false)}>
-                <X size={16} />
-              </button>
-            </div>
-            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-              {newFavPlace.name} ({newFavPlace.address})
-            </div>
-            <input
-              className="input-field"
-              style={{ marginTop: 10 }}
-              placeholder="별칭 입력 (예: 본가, 헬스장)"
-              value={newFavLabel}
-              onChange={(e) => setNewFavLabel(e.target.value)}
-            />
-            <div className="row" style={{ marginTop: 12 }}>
-              <button type="button" className="btn btn-sm" style={{ flex: 1 }} onClick={() => setAddFavOpen(false)}>
-                취소
-              </button>
-              <button type="button" className="btn btn-sm btn-primary" style={{ flex: 1 }} onClick={saveNewFavorite}>
-                저장
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <FavoriteEditorModal
+        draft={favDraft}
+        apiBaseUrl={settings.apiBaseUrl}
+        apiMode={settings.mode}
+        near={origin}
+        onSave={handleSaveFavorite}
+        onResetSlot={handleResetSlot}
+        onDeleteCustom={handleDeleteCustom}
+        onClose={() => setFavDraft(null)}
+      />
     </div>
   );
 }

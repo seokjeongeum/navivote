@@ -20,6 +20,7 @@ import {
   clearRecents,
   clearVoteLog,
   hasSavedSettings,
+  isFavoriteRegistered,
   loadFavorites,
   loadRecents,
   loadSettings,
@@ -186,14 +187,17 @@ export function App() {
     setTab('diagnostics');
   }, []);
 
+  const matchesTripDestination = (f: FavoritePlace, plan: TripPlan): boolean => {
+    if (!isFavoriteRegistered(f)) return false;
+    return (
+      f.name === plan.destinationName ||
+      (Math.abs(f.location.lat - plan.destination.lat) < 0.0005 &&
+        Math.abs(f.location.lng - plan.destination.lng) < 0.0005)
+    );
+  };
+
   const isTripDestFavorite = Boolean(
-    tripPlan &&
-      favorites.some(
-        (f) =>
-          f.name === tripPlan.destinationName ||
-          (Math.abs(f.location.lat - tripPlan.destination.lat) < 0.0005 &&
-            Math.abs(f.location.lng - tripPlan.destination.lng) < 0.0005),
-      ),
+    tripPlan && favorites.some((f) => matchesTripDestination(f, tripPlan)),
   );
 
   const handleSaveTripDestFavorite = () => {
@@ -205,10 +209,24 @@ export function App() {
         slot: 'custom',
         label: tripPlan.destinationName.slice(0, 10),
         name: tripPlan.destinationName,
-        address: '주행 도착지 저장',
+        address: '자주 가는 곳 저장',
         location: tripPlan.destination,
       },
     ]);
+  };
+
+  const handleToggleTripDestFavorite = () => {
+    if (!tripPlan) return;
+    const customMatchIdx = favorites.findIndex(
+      (f) => f.slot === 'custom' && matchesTripDestination(f, tripPlan),
+    );
+    if (customMatchIdx >= 0) {
+      updateFavorites(favorites.filter((_, i) => i !== customMatchIdx));
+      return;
+    }
+    if (!isTripDestFavorite) {
+      handleSaveTripDestFavorite();
+    }
   };
 
   const inActiveHud = tab === 'drive' && tripPlan !== null && activeDriveMode !== null;
@@ -254,6 +272,8 @@ export function App() {
         <PreviewScreen
           trip={tripPlan}
           settings={settings}
+          isDestinationFavorite={isTripDestFavorite}
+          onToggleDestinationFavorite={handleToggleTripDestFavorite}
           onUpdateTripPlan={(next) => {
             setTripPlan(next);
             updateSettings({ preference: next.preference });
