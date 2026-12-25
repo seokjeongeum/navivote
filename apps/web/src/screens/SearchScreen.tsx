@@ -2,11 +2,14 @@ import {
   DEFAULT_PRIORITY_ORDER,
   PROVIDER_LABEL_KO,
   type LatLng,
+  type NormalizedRoute,
   type PlaceCandidate,
   type ProviderError,
   type RoutePreference,
   type WaypointInput,
 } from '@navivote/consensus';
+
+const EMPTY_ROUTES: NormalizedRoute[] = [];
 import {
   Briefcase,
   Clock,
@@ -983,7 +986,7 @@ export function SearchScreen({
           3D 벡터 지도 핀으로 위치 선택
         </p>
         <MapCanvas
-          routes={[]}
+          routes={EMPTY_ROUTES}
           origin={origin}
           destination={pinned}
           waypoints={waypoints}

@@ -8,9 +8,12 @@ import {
   signedAngleDiffDeg,
   type LatLng,
   type NearbyPoiCategory,
+  type NormalizedRoute,
   type PlaceCandidate,
   type SafetyAlertItem,
 } from '@navivote/consensus';
+
+const EMPTY_ROUTES: NormalizedRoute[] = [];
 import {
   Compass,
   Fuel,
@@ -274,7 +277,7 @@ export function SafetyDriveScreen({
     <div className={`hud-fullbleed ${effectiveTheme === 'day' ? 'hud-day theme-day' : 'theme-night'}`}>
       <div className="hud-map-bg">
         <MapCanvas
-          routes={[]}
+          routes={EMPTY_ROUTES}
           vehiclePosition={vehiclePos}
           vehicleHeadingDeg={headingDeg}
           safetyAlerts={safetyAlerts}

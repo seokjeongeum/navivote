@@ -1184,7 +1184,26 @@ export function MapCanvas(props: MapCanvasProps) {
     }
   }, [theme, renderMode]);
 
-  // Effect A: Sync routes + traffic GeoJSON ONLY when routes, winner, traffic flag, or styleEpoch change
+  // Effect A: Sync routes + traffic GeoJSON ONLY when route content, winner, traffic flag, or styleEpoch actually change
+  const routesSig = useMemo(
+    () =>
+      routes
+        .map(
+          (r) =>
+            `${r.provider}:${r.fetchedAt}:${r.polyline.length}:${r.summary.totalDistanceM}:${r.trafficSegments?.length ?? 0}`,
+        )
+        .join('|'),
+    [routes],
+  );
+  const routesPopulatedRef = useRef(false);
+  const turnArrowPopulatedRef = useRef(false);
+
+  useEffect(() => {
+    routesPopulatedRef.current = false;
+    turnArrowPopulatedRef.current = false;
+    offroadVisibleRef.current = false;
+  }, [styleEpoch]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map || renderMode === 'svg' || styleEpoch === 0) return;
@@ -1192,12 +1211,17 @@ export function MapCanvas(props: MapCanvasProps) {
     const trafficSrc = map.getSource('routes-traffic') as maplibregl.GeoJSONSource | undefined;
     if (!routesSrc || !trafficSrc) return;
 
+    const hasRoutes = routes.length > 0;
+    if (!hasRoutes && !routesPopulatedRef.current) return;
+    routesPopulatedRef.current = hasRoutes;
+
     routesSrc.setData(buildRoutesGeoJson(routes, winningProvider));
     trafficSrc.setData(buildTrafficGeoJson(routes, winningProvider, trafficColorRoute));
     energyProfiler.recordGeoJsonSetData(2);
-  }, [routes, winningProvider, trafficColorRoute, renderMode, styleEpoch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routesSig, winningProvider, trafficColorRoute, renderMode, styleEpoch]);
 
-  // Effect B: Sync road-surface corner turn arrow ONLY when decisionPoint or routes change
+  // Effect B: Sync road-surface corner turn arrow ONLY when decisionPoint or routes actually change
   const decisionPointKey = decisionPoint
     ? `${decisionPoint.lat.toFixed(5)},${decisionPoint.lng.toFixed(5)}`
     : '';
@@ -1209,11 +1233,15 @@ export function MapCanvas(props: MapCanvasProps) {
     if (!lineSrc || !headSrc) return;
 
     const turnArrow = buildTurnArrowGeoJson(decisionPoint, routes, winningProvider);
+    const hasArrow = turnArrow.line.features.length > 0 || turnArrow.head.features.length > 0;
+    if (!hasArrow && !turnArrowPopulatedRef.current) return;
+    turnArrowPopulatedRef.current = hasArrow;
+
     lineSrc.setData(turnArrow.line);
     headSrc.setData(turnArrow.head);
     energyProfiler.recordGeoJsonSetData(2);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [decisionPointKey, routes, winningProvider, renderMode, styleEpoch]);
+  }, [decisionPointKey, routesSig, winningProvider, renderMode, styleEpoch]);
 
   // Effect C: Sync dashed offroad connector ONLY when off-road (>18m) or clearing back onto road
   useEffect(() => {
