@@ -169,4 +169,7 @@ test('NaviVoteDevicePower Web fallback and computeBatteryDrainRatePerHour work c
   // Too short (<30s) or invalid percentage => null
   assert.equal(computeBatteryDrainRatePerHour(90, 89, 10_000), null);
   assert.equal(computeBatteryDrainRatePerHour(120, 80, 600_000), null);
+
+  const handle = await NaviVoteDevicePower.addListener('powerStateChanged', () => {});
+  await handle.remove();
 });

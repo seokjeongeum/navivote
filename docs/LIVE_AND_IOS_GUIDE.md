@@ -152,3 +152,41 @@ NaviVote는 **3D 벡터 지도·한국어 라벨·슬림 HUD의 시각 품질을
    - **Timelines → CPU / Energy Impact** 탭에서 주행 중 `Energy Impact`가 `Low`~`Medium`으로 유지되는지, 그리고 콘솔에서 `window.__NAVIVOTE_ENERGY__.getSnapshot()`으로 실시간 카운터를 교차 확인할 수 있습니다.
 3. **Xcode Instruments Energy Log (Capacitor iOS 네이티브 앱)**:
    - Xcode에서 실기기 연결 후 `Product → Profile (⌘I) → Energy Log`로 GPU / Network / Location / Overhead 4개 트랙의 20점 척도 에너지 점수를 기록합니다.
+
+---
+
+## 7. Mac 없이 무료 개인 Apple ID로 iPhone 네이티브 앱 설치하기 (SideStore / Sideloadly)
+
+`main` 브랜치에 푸시할 때마다 GitHub Actions(`macos-latest`)가 실기기 `arm64` 무서명 `.ipa` 2종과 **SideStore / AltStore 소스 JSON**을 빌드해 **`ios-latest` GitHub Release**에 자동 게시합니다.
+
+### 변형 2종 비교 (무료 Apple ID 3 App ID 제한 대응)
+| 파일 / 소스 항목 | App ID 사용량 | 포함 기능 | 추천 상황 |
+|---|---:|---|---|
+| **`navivote-ios-unsigned-liveactivity.ipa`**<br>(`NaviVote (Live Activity)`) | **2개** (`com.navivote.app` + `.LiveActivity`) | OS 배터리/발열/저전력 + 백그라운드 GPS/음성 + **잠금화면·다이나믹 아일랜드 Live Activity** | SideStore(1) + NaviVote(2) = **3/3 딱 맞음**, 또는 Sideloadly 사용 시 |
+| **`navivote-ios-unsigned-core.ipa`**<br>(`NaviVote Core (1 App ID)`) | **1개** (`com.navivote.app`) | OS 배터리/발열/저전력 + 백그라운드 GPS/음성 + 3D 벡터 지도 (Live Activity 제외) | 무료 Apple ID에 다른 사이드로드 앱이 이미 있어 슬롯이 1개만 남았을 때 |
+
+### 방법 A. SideStore 1탭 설치 & Wi-Fi 7일 자동 갱신 (추천)
+1. Windows/Linux PC에서 최초 1회 [SideStore](https://sidestore.io/)를 iPhone에 설치하고 무료 Apple ID로 로그인합니다.
+2. iPhone에서 **SideStore → Sources → `+`** 를 눌러 아래 고정 소스 URL을 추가합니다:
+   ```text
+   https://github.com/seokjeongeum/navivote/releases/download/ios-latest/sidestore-source.json
+   ```
+3. 소스 목록에서 **NaviVote (Live Activity)** (또는 슬롯 여유가 1개면 **NaviVote Core**)의 **`FREE` / 설치**를 탭합니다.
+4. 설치 도중 앱 확장 유지 팝업이 뜨면 반드시 **`Keep App Extensions`** 를 선택해야 잠금화면·다이나믹 아일랜드 Live Activity가 동작합니다.
+5. 이후 새 버전이 배포되면 PC 연결 없이 SideStore 앱 안에서 원탭 업데이트 및 7일 자동 갱신이 가능합니다.
+
+### 방법 B. Windows / Linux PC Sideloadly 설치 (USB / Wi-Fi)
+1. 최신 `.ipa`를 다운로드합니다:
+   - Live Activity 포함(추천): `https://github.com/seokjeongeum/navivote/releases/download/ios-latest/navivote-ios-unsigned-liveactivity.ipa`
+   - Core 단독(1 App ID): `https://github.com/seokjeongeum/navivote/releases/download/ios-latest/navivote-ios-unsigned-core.ipa`
+2. PC에서 [Sideloadly](https://sideloadly.io/)를 실행하고 iPhone을 연결한 뒤 `.ipa`를 드래그합니다.
+3. 본인 무료 Apple ID로 서명·설치합니다(Sideloadly는 스토어 앱을 폰에 깔지 않으므로 2/3 App ID만 사용합니다).
+
+### 최초 실행 체크리스트 (iPhone)
+1. **개발자 모드 ON**: `iPhone 설정 → 개인정보 보호 및 보안 → 개발자 모드 → 켬` (재시동 필요).
+2. **프로필 신뢰**: `iPhone 설정 → 일반 → VPN 및 기기 관리 → 본인 Apple ID → 신뢰`.
+3. **위치 권한**: 앱 실행 후 위치 권한을 **`앱을 사용하는 동안` → `항상`** 으로 설정하면 화면이 꺼져도 백그라운드 GPS·음성·Live Activity가 유지됩니다.
+4. **즉시 동작 확인**: 앱 내 `설정 → 실기기 진단 열기 → 8. iPhone 배터리 & 에너지 프로파일러`에서:
+   - 상단 배지에 실제 **`배터리: XX% (방전중/충전중)`**, **`저전력: OFF/ON (OS)`**, **`발열: 정상`** 이 표시되는지 확인합니다.
+   - **`iOS 잠금화면 Live Activity 테스트 → 시작`** 버튼을 눌러 잠금화면과 다이나믹 아일랜드에 3사 다수결 안내 카드가 뜨는지 바로 테스트합니다.
+

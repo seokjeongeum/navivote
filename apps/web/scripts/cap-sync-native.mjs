@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { patchIosLiveActivityExtension } from './patch-ios-live-activity.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,6 +47,12 @@ function patchIosInfoPlist() {
 
   let plist = fs.readFileSync(plistPath, 'utf8');
 
+  // Ensure display name is NaviVote (not template default "My App")
+  plist = plist.replace(
+    /(<key>CFBundleDisplayName<\/key>\s*<string>)[^<]*(<\/string>)/,
+    '$1NaviVote$2',
+  );
+
   const schemes = ['tmap', 'nmap', 'kakaomap', 'kakaonavi'];
   if (plist.includes('<key>LSApplicationQueriesSchemes</key>')) {
     for (const scheme of schemes) {
@@ -66,6 +73,12 @@ function patchIosInfoPlist() {
   }
 
   plist = ensureXmlKeyBlock(plist, 'NSSupportsLiveActivities', '<true/>');
+  plist = ensureXmlKeyBlock(plist, 'NSSupportsLiveActivitiesFrequentUpdates', '<true/>');
+  plist = ensureXmlKeyBlock(
+    plist,
+    'UIBackgroundModes',
+    '<array>\n\t\t<string>location</string>\n\t\t<string>audio</string>\n\t</array>',
+  );
   plist = ensureXmlKeyBlock(
     plist,
     'NSLocationWhenInUseUsageDescription',
@@ -78,7 +91,28 @@ function patchIosInfoPlist() {
   );
 
   fs.writeFileSync(plistPath, plist, 'utf8');
-  console.log('[cap-sync-native] Patched iOS Info.plist with nav schemes, Live Activities, and GPS descriptions.');
+  console.log(
+    '[cap-sync-native] Patched iOS Info.plist with nav schemes, Live Activities, background location/audio, and GPS descriptions.',
+  );
+  return true;
+}
+
+function patchIosAppIcon() {
+  const iconSrc = path.join(webRoot, 'public', 'ios-app-icon-1024.png');
+  const iconDst = path.join(
+    webRoot,
+    'ios',
+    'App',
+    'App',
+    'Assets.xcassets',
+    'AppIcon.appiconset',
+    'AppIcon-512@2x.png',
+  );
+  if (!fs.existsSync(iconSrc) || !fs.existsSync(path.dirname(iconDst))) {
+    return false;
+  }
+  fs.copyFileSync(iconSrc, iconDst);
+  console.log('[cap-sync-native] Injected custom 1024x1024 opaque NaviVote iOS AppIcon.');
   return true;
 }
 
@@ -258,7 +292,9 @@ function patchAndroidLauncherIcons() {
 }
 
 function main() {
-  const ensurePlatforms = parseEnsurePlatforms(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const ensurePlatforms = parseEnsurePlatforms(argv);
+  const skipIosExtensions = argv.includes('--skip-ios-extensions');
   for (const platform of ensurePlatforms) {
     const dir = path.join(webRoot, platform);
     if (!fs.existsSync(dir)) {
@@ -271,11 +307,22 @@ function main() {
   }
 
   const iosPatched = patchIosInfoPlist();
+  const iosIconPatched = patchIosAppIcon();
+  const iosExtPatched = skipIosExtensions
+    ? false
+    : patchIosLiveActivityExtension().patched;
   const androidManifestPatched = patchAndroidManifest();
   const androidGradlePatched = patchAndroidBuildGradle();
   const androidIconsPatched = patchAndroidLauncherIcons();
 
-  if (!iosPatched && !androidManifestPatched && !androidGradlePatched && !androidIconsPatched) {
+  if (
+    !iosPatched &&
+    !iosIconPatched &&
+    !iosExtPatched &&
+    !androidManifestPatched &&
+    !androidGradlePatched &&
+    !androidIconsPatched
+  ) {
     console.log('[cap-sync-native] No ios/ or android/ project directory found yet; skipped native patching.');
   }
 }

@@ -759,7 +759,7 @@ export function MapCanvas(props: MapCanvasProps) {
           mutated += 2;
         }
         if (mutated > 0) {
-          energyProfiler.recordStyleMutation(mutated);
+          energyProfiler.recordStyleMutation(mutated, 'init');
         }
       } catch {
         // Ignore if style schema differs
@@ -802,7 +802,7 @@ export function MapCanvas(props: MapCanvasProps) {
           },
           firstSymbolId,
         );
-        energyProfiler.recordStyleMutation(1);
+        energyProfiler.recordStyleMutation(1, 'init');
       } catch {
         // Ignore if style schema lacks openmaptiles building source-layer
       }

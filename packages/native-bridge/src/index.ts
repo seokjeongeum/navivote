@@ -73,6 +73,10 @@ export interface DevicePowerSnapshot {
 
 export interface NaviVoteDevicePowerPlugin {
   getPowerSnapshot(): Promise<DevicePowerSnapshot>;
+  addListener(
+    eventName: 'powerStateChanged',
+    listenerFunc: (snapshot: DevicePowerSnapshot) => void,
+  ): Promise<PluginListenerHandle>;
 }
 
 class NaviVoteLiveActivityWeb implements NaviVoteLiveActivityPlugin {
@@ -173,6 +177,12 @@ class NaviVoteDevicePowerWeb implements NaviVoteDevicePowerPlugin {
       lowPowerMode: false,
       thermalState: 'unknown',
       sampledAt,
+    };
+  }
+
+  async addListener(): Promise<PluginListenerHandle> {
+    return {
+      remove: async () => {},
     };
   }
 }

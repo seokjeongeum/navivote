@@ -1,5 +1,6 @@
 import Foundation
 import Capacitor
+import NaviVoteActivityShared
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
@@ -51,19 +52,25 @@ public class NaviVoteLiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
             let attributes = NaviVoteActivityAttributes(destinationName: destinationName)
             let contentState = Self.parseState(stateDict)
 
-            do {
-                let content = ActivityContent(state: contentState, staleDate: nil)
-                let activity = try Activity<NaviVoteActivityAttributes>.request(
-                    attributes: attributes,
-                    content: content
-                )
-                self.currentActivityBox = activity
-                call.resolve([
-                    "started": true,
-                    "activityId": activity.id
-                ])
-            } catch {
-                call.reject("LIVE_ACTIVITY_START_FAILED: \(error.localizedDescription)", nil, error)
+            Task {
+                // End any lingering previous NaviVote Live Activities so Lock Screen never stacks duplicates
+                for existing in Activity<NaviVoteActivityAttributes>.activities {
+                    await existing.end(nil, dismissalPolicy: .immediate)
+                }
+                do {
+                    let content = ActivityContent(state: contentState, staleDate: nil)
+                    let activity = try Activity<NaviVoteActivityAttributes>.request(
+                        attributes: attributes,
+                        content: content
+                    )
+                    self.currentActivityBox = activity
+                    call.resolve([
+                        "started": true,
+                        "activityId": activity.id
+                    ])
+                } catch {
+                    call.reject("LIVE_ACTIVITY_START_FAILED: \(error.localizedDescription)", nil, error)
+                }
             }
             return
         }

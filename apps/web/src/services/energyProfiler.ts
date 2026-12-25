@@ -25,6 +25,7 @@ export interface EnergySnapshot {
   elapsedSec: number;
   counts: {
     styleMutations: number;
+    initStyleMutations: number;
     geojsonSetData: number;
     domMarkerCreates: number;
     domMarkerHtmlWrites: number;
@@ -124,6 +125,7 @@ class EnergyProfiler {
   private startedAt = Date.now();
   private counts = {
     styleMutations: 0,
+    initStyleMutations: 0,
     geojsonSetData: 0,
     domMarkerCreates: 0,
     domMarkerHtmlWrites: 0,
@@ -157,8 +159,12 @@ class EnergyProfiler {
   private wakeLockActive = false;
   private frameProbe: EnergyFrameProbe | null = null;
 
-  public recordStyleMutation(count = 1): void {
-    this.counts.styleMutations += count;
+  public recordStyleMutation(count = 1, phase: 'init' | 'runtime' = 'runtime'): void {
+    if (phase === 'init') {
+      this.counts.initStyleMutations += count;
+    } else {
+      this.counts.styleMutations += count;
+    }
   }
 
   public recordGeoJsonSetData(count = 1): void {
@@ -320,6 +326,7 @@ class EnergyProfiler {
     this.startedAt = now;
     this.counts = {
       styleMutations: 0,
+      initStyleMutations: 0,
       geojsonSetData: 0,
       domMarkerCreates: 0,
       domMarkerHtmlWrites: 0,

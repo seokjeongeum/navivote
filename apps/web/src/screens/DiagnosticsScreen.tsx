@@ -54,6 +54,8 @@ import {
   openAndroidAccessibilitySettings,
   openExternalNavLink,
   pullLatestIosReplayKitObservation,
+  runLiveActivitySmokeTest,
+  subscribeDevicePowerChanges,
   watchPlatformPosition,
   type PlatformWatchHandle,
 } from '../services/platform';
@@ -148,21 +150,48 @@ export function DiagnosticsScreen({
   const [sessionEndPct, setSessionEndPct] = useState<string>('');
   const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
 
+  const [liveActivityBusy, setLiveActivityBusy] = useState(false);
+
   useEffect(() => {
-    const refreshPower = () => {
-      void getDevicePowerSnapshot().then((snap) => {
-        setDevicePower(snap);
-        if (snap.batteryLevelPct !== null && sessionStartedAt === null) {
-          setSessionStartPct((prev) => (prev === '' ? String(snap.batteryLevelPct) : prev));
-        }
-      });
+    const applyPower = (snap: DevicePowerSnapshot) => {
+      setDevicePower(snap);
+      if (snap.batteryLevelPct !== null && sessionStartedAt === null) {
+        setSessionStartPct((prev) => (prev === '' ? String(snap.batteryLevelPct) : prev));
+      }
     };
-    refreshPower();
+    void getDevicePowerSnapshot().then(applyPower);
+    const unsubscribePower = subscribeDevicePowerChanges(applyPower);
     const id = window.setInterval(() => {
       setEnergySnap(energyProfiler.getSnapshot());
     }, 1000);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      unsubscribePower();
+    };
   }, [sessionStartedAt]);
+
+  // Auto-run 1.2s FPS / iOS Low Power Mode cadence probe once on Diagnostics open if unmeasured
+  useEffect(() => {
+    if (energyProfiler.getSnapshot().frameProbe !== null) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      setProbingFps(true);
+      void probeFrameRateAndLowPower(1200)
+        .then(() => {
+          if (!cancelled) {
+            setEnergySnap(energyProfiler.getSnapshot());
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setProbingFps(false);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const handleRunFpsProbe = async () => {
     setProbingFps(true);
@@ -177,6 +206,17 @@ export function DiagnosticsScreen({
       );
     } finally {
       setProbingFps(false);
+    }
+  };
+
+  const handleLiveActivityTest = async (action: 'start' | 'update' | 'end') => {
+    setLiveActivityBusy(true);
+    try {
+      const res = await runLiveActivitySmokeTest(action);
+      setEnergySnap(energyProfiler.getSnapshot());
+      setEnergyNote(res.message);
+    } finally {
+      setLiveActivityBusy(false);
     }
   };
 
@@ -1002,9 +1042,11 @@ export function DiagnosticsScreen({
             </span>
           </div>
           <div className="energy-metric-cell">
-            <span className="muted">스타일 변경</span>
+            <span className="muted">스타일 변경 (주행 중)</span>
             <strong>{energySnap.ratesPerMin.styleMutations}/분</strong>
-            <span className="muted">누적 {energySnap.counts.styleMutations}회</span>
+            <span className="muted">
+              주행 중 {energySnap.counts.styleMutations}회 · 초기 {energySnap.counts.initStyleMutations}회
+            </span>
           </div>
           <div className="energy-metric-cell">
             <span className="muted">GeoJSON setData</span>
@@ -1080,6 +1122,51 @@ export function DiagnosticsScreen({
           >
             <RotateCcw size={13} /> 초기화
           </button>
+        </div>
+
+        <div className="energy-session-box stack" data-testid="live-activity-test-box">
+          <div className="row-between" style={{ fontSize: 12 }}>
+            <strong>iOS 잠금화면 Live Activity 테스트</strong>
+            <span
+              className={`pill ${nativeCaps?.liveActivitySupported ? 'pill-unanimous' : ''}`}
+              style={{ fontSize: 10, padding: '2px 7px' }}
+            >
+              {nativeCaps?.liveActivitySupported
+                ? 'ActivityKit 활성'
+                : native
+                  ? '권한/확장 확인 필요'
+                  : 'iOS 네이티브 앱 전용'}
+            </span>
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              style={{ flex: 1 }}
+              disabled={liveActivityBusy}
+              onClick={() => void handleLiveActivityTest('start')}
+            >
+              시작
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1 }}
+              disabled={liveActivityBusy}
+              onClick={() => void handleLiveActivityTest('update')}
+            >
+              갱신
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              style={{ flex: 1 }}
+              disabled={liveActivityBusy}
+              onClick={() => void handleLiveActivityTest('end')}
+            >
+              종료
+            </button>
+          </div>
         </div>
 
         {energyNote && (

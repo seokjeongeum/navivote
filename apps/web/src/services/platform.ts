@@ -353,6 +353,134 @@ export async function getDevicePowerSnapshot(): Promise<DevicePowerSnapshot> {
   }
 }
 
+export function subscribeDevicePowerChanges(
+  onSnapshot: (snapshot: DevicePowerSnapshot) => void,
+): () => void {
+  if (!isNativeRuntime()) {
+    return () => {};
+  }
+  let disposed = false;
+  let removeListener: (() => Promise<void>) | null = null;
+  void (async () => {
+    try {
+      const handle = await NaviVoteDevicePower.addListener('powerStateChanged', (snap) => {
+        if (!disposed && snap) {
+          onSnapshot(snap);
+        }
+      });
+      if (disposed) {
+        await handle.remove();
+        return;
+      }
+      removeListener = () => handle.remove();
+    } catch {
+      // Optional live event subscription; polling snapshot still works
+    }
+  })();
+
+  return () => {
+    disposed = true;
+    if (removeListener) {
+      void removeListener().catch(() => {});
+    }
+  };
+}
+
+export async function runLiveActivitySmokeTest(
+  action: 'start' | 'update' | 'end',
+): Promise<{ ok: boolean; message: string }> {
+  if (!isNativeRuntime() || getRuntimePlatform() !== 'ios') {
+    return {
+      ok: false,
+      message: 'Safari PWA에서는 Live Activity가 비활성화됩니다. SideStore/Sideloadly로 설치한 iOS 네이티브 앱에서 실행해 주세요.',
+    };
+  }
+
+  try {
+    if (action === 'end') {
+      const res = await NaviVoteLiveActivity.endActivity();
+      return {
+        ok: res.ended,
+        message: res.ended
+          ? '잠금화면 · 다이나믹 아일랜드 Live Activity를 종료했습니다.'
+          : '현재 실행 중인 Live Activity가 없습니다.',
+      };
+    }
+
+    const now = new Date();
+    const eta = new Date(now.getTime() + (action === 'start' ? 28 : 19) * 60_000);
+    const h24 = eta.getHours();
+    const arrivalClockKo = `${h24 < 12 ? '오전' : '오후'} ${h24 % 12 === 0 ? 12 : h24 % 12}:${String(
+      eta.getMinutes(),
+    ).padStart(2, '0')}`;
+
+    const state: LiveActivityStatePayload =
+      action === 'start'
+        ? {
+            statusLabel: '3/3 만장일치',
+            primaryManeuver: '좌회전',
+            primaryDistanceText: '440m',
+            primaryRoadName: '양재대로 (선암IC)',
+            secondaryHint: '다음 직진 1.2km',
+            arrivalClockKo,
+            remainingDistanceText: '12.4km',
+            remainingMinutesText: '28분',
+            progressRatio: 0.25,
+            tmapSummary: '좌회전 440m',
+            naverSummary: '좌회전 445m',
+            kakaoSummary: '좌회전 438m',
+          }
+        : {
+            statusLabel: '2/3 다수결',
+            primaryManeuver: '우회전',
+            primaryDistanceText: '180m',
+            primaryRoadName: '동작대로 방면',
+            secondaryHint: '다음 목적지 650m',
+            arrivalClockKo,
+            remainingDistanceText: '6.8km',
+            remainingMinutesText: '19분',
+            progressRatio: 0.68,
+            tmapSummary: '우회전 180m',
+            naverSummary: '직진 320m',
+            kakaoSummary: '우회전 185m',
+          };
+
+    if (action === 'start') {
+      const res = await NaviVoteLiveActivity.startActivity({
+        destinationName: '노팅힐 라운지 방배점',
+        state,
+      });
+      if (res.started) {
+        energyProfiler.recordLiveActivityUpdate(false);
+        return {
+          ok: true,
+          message: `Live Activity 시작 완료 (ID: ${res.activityId ?? 'active'}) — 잠금화면·다이나믹 아일랜드를 확인해 보세요!`,
+        };
+      }
+      return {
+        ok: false,
+        message: 'Live Activity가 시작되지 않았습니다. iPhone 설정 → NaviVote → 실시간 현황 허용 여부 및 Keep App Extensions 설치 여부를 확인해 주세요.',
+      };
+    }
+
+    const res = await NaviVoteLiveActivity.updateActivity({ state });
+    if (res.updated) {
+      energyProfiler.recordLiveActivityUpdate(false);
+    }
+    return {
+      ok: res.updated,
+      message: res.updated
+        ? 'Live Activity 갱신 완료 (2/3 다수결 · 180m 우회전)'
+        : '활성 Live Activity가 없습니다. 먼저 시작 버튼을 눌러 주세요.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Live Activity 호출 중 오류가 발생했습니다.',
+    };
+  }
+}
+
 export async function getNativeBridgeCapabilities(): Promise<{
   platform: RuntimePlatform;
   liveActivitySupported: boolean;

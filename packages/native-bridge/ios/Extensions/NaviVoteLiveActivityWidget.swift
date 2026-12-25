@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(NaviVoteActivityShared)
+import NaviVoteActivityShared
+#elseif canImport(NaviVoteWidgetDeps)
+import NaviVoteWidgetDeps
+#endif
 #if canImport(WidgetKit) && canImport(ActivityKit)
 import ActivityKit
 import WidgetKit

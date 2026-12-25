@@ -132,8 +132,10 @@ jobs:
           path: apps/web/android/app/build/outputs/apk/debug/app-debug.apk
 
   ios-capacitor-build:
-    name: iOS Capacitor Simulator Build (Swift SPM + ActivityKit + Extensions)
+    name: iOS Capacitor Simulator & Unsigned arm64 IPA Build
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -143,12 +145,13 @@ jobs:
           cache: 'npm'
 
       - run: npm ci
-      - name: Prepare Capacitor iOS (injecting VITE_API_BASE_URL if set)
+      - name: Prepare Capacitor iOS (injecting LiveActivity WidgetKit target, icon, and VITE_API_BASE_URL)
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          IOS_BUILD_NUMBER: ${{ github.run_number }}
         run: npm run cap:prepare:ios
 
-      - name: Build iOS App target (unsigned Simulator verification)
+      - name: Build iOS App + LiveActivity Extension (Simulator verification)
         working-directory: apps/web/ios/App
         run: |
           xcodebuild \
@@ -160,11 +163,145 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Typecheck WidgetKit & ReplayKit Swift extensions
+      - name: Build Unsigned Real-Device arm64 Release App + WidgetKit Extension
+        working-directory: apps/web/ios/App
+        run: |
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath "$PWD/derived-device" \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Verify arm64 Binaries, Embedded LiveActivity .appex, Info.plist & Free Apple ID Compatibility
+        working-directory: apps/web/ios/App
+        run: |
+          APP_BUNDLE="$PWD/derived-device/Build/Products/Release-iphoneos/App.app"
+          EXT_BUNDLE="$APP_BUNDLE/PlugIns/NaviVoteLiveActivityExtension.appex"
+          test -d "$APP_BUNDLE"
+          test -d "$EXT_BUNDLE"
+
+          echo "=== Main App Mach-O ==="
+          file "$APP_BUNDLE/App" | tee /dev/stderr | grep -q "arm64"
+          echo "=== WidgetKit Extension Mach-O ==="
+          file "$EXT_BUNDLE/NaviVoteLiveActivityExtension" | tee /dev/stderr | grep -q "arm64"
+
+          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_BUNDLE/Info.plist")"
+          EXT_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_BUNDLE/Info.plist")"
+          LA_FLAG="$(/usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$APP_BUNDLE/Info.plist")"
+          BG_MODES="$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$APP_BUNDLE/Info.plist")"
+          EXT_POINT="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_BUNDLE/Info.plist")"
+          echo "App ID=$APP_ID | Ext ID=$EXT_ID | LiveActivities=$LA_FLAG | ExtPoint=$EXT_POINT"
+          test "$APP_ID" = "com.navivote.app"
+          test "$EXT_ID" = "com.navivote.app.LiveActivity"
+          test "$LA_FLAG" = "true"
+          test "$EXT_POINT" = "com.apple.widgetkit-extension"
+          echo "$BG_MODES" | grep -q "location"
+          echo "$BG_MODES" | grep -q "audio"
+
+          # Ensure no paid-only entitlements (aps-environment / application-groups) break free Apple ID sideloading
+          if find "$APP_BUNDLE" -name "*.entitlements" | grep -q .; then
+            echo "ERROR: Unexpected entitlements file inside unsigned IPA"
+            exit 1
+          fi
+
+      - name: Package Unsigned IPAs (LiveActivity 2-App-ID & Core 1-App-ID) + SideStore Source JSON
+        run: |
+          APP_SRC="$PWD/apps/web/ios/App/derived-device/Build/Products/Release-iphoneos/App.app"
+          OUT_DIR="$PWD/apps/web/ios-out"
+          STAGE_LIVE="$RUNNER_TEMP/stage-live"
+          STAGE_CORE="$RUNNER_TEMP/stage-core"
+          rm -rf "$OUT_DIR" "$STAGE_LIVE" "$STAGE_CORE"
+          mkdir -p "$OUT_DIR" "$STAGE_LIVE/Payload" "$STAGE_CORE/Payload"
+
+          # Variant 1: Main App + LiveActivity WidgetKit Extension (2 App IDs)
+          cp -R "$APP_SRC" "$STAGE_LIVE/Payload/App.app"
+          (cd "$STAGE_LIVE" && zip -qr -y "$OUT_DIR/navivote-ios-unsigned-liveactivity.ipa" Payload)
+
+          # Variant 2: Core Main App Only (1 App ID fallback for tight free Apple ID slots)
+          cp -R "$APP_SRC" "$STAGE_CORE/Payload/App.app"
+          rm -rf "$STAGE_CORE/Payload/App.app/PlugIns"
+          (cd "$STAGE_CORE" && zip -qr -y "$OUT_DIR/navivote-ios-unsigned-core.ipa" Payload)
+
+          node apps/web/scripts/build-sidestore-source.mjs \
+            --out="$OUT_DIR/sidestore-source.json" \
+            --build="${{ github.run_number }}" \
+            --version="1.0.${{ github.run_number }}" \
+            --live-ipa="$OUT_DIR/navivote-ios-unsigned-liveactivity.ipa" \
+            --core-ipa="$OUT_DIR/navivote-ios-unsigned-core.ipa" \
+            --sha="${{ github.sha }}" \
+            --tag="ios-latest"
+
+          ls -lh "$OUT_DIR"
+
+      - name: Typecheck Standalone ReplayKit Swift Extension
         run: |
           SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
           swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios16.2-simulator \
-            packages/native-bridge/ios/Sources/NaviVoteNativeBridge/NaviVoteActivityAttributes.swift \
+            packages/native-bridge/ios/Sources/NaviVoteActivityShared/NaviVoteActivityAttributes.swift \
             packages/native-bridge/ios/Extensions/NaviVoteLiveActivityWidget.swift
           swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios16.2-simulator \
             packages/native-bridge/ios/Extensions/SampleHandler.swift
+
+      - name: Upload Unsigned iOS IPA (LiveActivity 2-App-ID, Recommended)
+        uses: actions/upload-artifact@v4
+        with:
+          name: navivote-ios-unsigned-liveactivity-ipa
+          path: apps/web/ios-out/navivote-ios-unsigned-liveactivity.ipa
+
+      - name: Upload Unsigned iOS IPA (Core 1-App-ID Fallback)
+        uses: actions/upload-artifact@v4
+        with:
+          name: navivote-ios-unsigned-core-ipa
+          path: apps/web/ios-out/navivote-ios-unsigned-core.ipa
+
+      - name: Upload SideStore / AltStore Source JSON
+        uses: actions/upload-artifact@v4
+        with:
+          name: navivote-sidestore-source-json
+          path: apps/web/ios-out/sidestore-source.json
+
+      - name: Publish Rolling ios-latest GitHub Release for SideStore 1-Tap & Sideloadly
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OUT_DIR="$PWD/apps/web/ios-out"
+          NOTES="NaviVote iOS 무서명 arm64 빌드 #${{ github.run_number }} (\`${{ github.sha }}\`)
+
+          ### 1. SideStore / AltStore 1탭 설치 & 자동 갱신 (추천)
+          SideStore 앱 → **Sources** → \`+\` 버튼에 아래 고정 주소를 추가하세요:
+          \`https://github.com/seokjeongeum/navivote/releases/download/ios-latest/sidestore-source.json\`
+          - 설치 시 **Keep App Extensions** 를 선택하면 잠금화면 · 다이나믹 아일랜드 Live Activity가 활성화됩니다 (2 App IDs).
+          - 무료 Apple ID 슬롯이 1개만 남았다면 **NaviVote Core (1 App ID)** 를 선택하세요.
+
+          ### 2. Windows / Linux PC Sideloadly 설치
+          - 아래 첨부된 \`navivote-ios-unsigned-liveactivity.ipa\`(2 App IDs) 또는 \`navivote-ios-unsigned-core.ipa\`(1 App ID)를 받아 Sideloadly에 드래그해 무료 Apple ID로 설치하세요."
+
+          if gh release view ios-latest >/dev/null 2>&1; then
+            gh release upload ios-latest \
+              "$OUT_DIR/navivote-ios-unsigned-liveactivity.ipa" \
+              "$OUT_DIR/navivote-ios-unsigned-core.ipa" \
+              "$OUT_DIR/sidestore-source.json" \
+              --clobber
+            gh release edit ios-latest \
+              --target "${{ github.sha }}" \
+              --title "NaviVote iOS Latest (v1.0.${{ github.run_number }})" \
+              --notes "$NOTES"
+          else
+            gh release create ios-latest \
+              "$OUT_DIR/navivote-ios-unsigned-liveactivity.ipa" \
+              "$OUT_DIR/navivote-ios-unsigned-core.ipa" \
+              "$OUT_DIR/sidestore-source.json" \
+              --target "${{ github.sha }}" \
+              --title "NaviVote iOS Latest (v1.0.${{ github.run_number }})" \
+              --notes "$NOTES" \
+              --prerelease
+          fi

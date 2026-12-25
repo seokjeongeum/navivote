@@ -17,12 +17,16 @@ import type {
   SafetyNearbyResponse,
 } from '../types/app';
 import { energyProfiler } from './energyProfiler';
+import { isNativeRuntime } from './platform';
+
+const DEFAULT_NATIVE_API_BASE_URL = 'https://navivote.vercel.app';
 
 function resolveBaseUrl(overrideUrl: string): string {
   const cleaned = overrideUrl.trim().replace(/\/+$/, '');
   if (cleaned) return cleaned;
   const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? '';
-  return envBase.replace(/\/+$/, '');
+  if (envBase) return envBase.replace(/\/+$/, '');
+  return isNativeRuntime() ? DEFAULT_NATIVE_API_BASE_URL : '';
 }
 
 async function readJson<T>(res: Response): Promise<T> {
