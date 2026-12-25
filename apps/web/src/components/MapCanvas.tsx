@@ -2,7 +2,9 @@ import {
   bearingDeg,
   buildTrafficColoredSegments,
   computeDynamicDriveZoom,
+  haversineDistanceM,
   resamplePolylineForward,
+  signedAngleDiffDeg,
   snapPointToPolyline,
   type LatLng,
   type NormalizedRoute,
@@ -15,6 +17,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { Layers, RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { energyProfiler } from '../services/energyProfiler';
 import { PROVIDER_COLOR } from '../services/format';
 
 // Explicitly configure worker URL so Vite dev & production builds resolve the MapLibre v6 worker cleanly
@@ -687,26 +690,28 @@ export function MapCanvas(props: MapCanvasProps) {
     dest?: maplibregl.Marker;
     dp?: maplibregl.Marker;
     vehicle?: maplibregl.Marker;
+    vehicleArrowEl?: HTMLDivElement | null;
   }>({});
   const dynamicMarkersRef = useRef<maplibregl.Marker[]>([]);
 
-  // Latest prop refs for style.load callbacks
-  const routesRef = useRef(routes);
-  const winningProviderRef = useRef(winningProvider);
-  const decisionPointRef = useRef(decisionPoint);
-  const vehiclePositionRef = useRef(vehiclePosition);
-  const trafficColorRouteRef = useRef(trafficColorRoute);
+  // Latest prop refs for event callbacks
   const themeRef = useRef(theme);
   const onPinDropRef = useRef(onPinDrop);
   const pinDropEnabledRef = useRef(pinDropEnabled);
   const onUserPanRef = useRef(onUserPan);
   const lastAppliedVectorThemeRef = useRef<'day' | 'night'>(theme);
+  const offroadVisibleRef = useRef(false);
+  const lastVehiclePoseRef = useRef<{ lat: number; lng: number; rot: number } | null>(null);
+  const lastCameraRef = useRef<{
+    lat: number;
+    lng: number;
+    zoom: number;
+    bearing: number;
+    pitch: number;
+    recenterNonce: number;
+  } | null>(null);
+  const lastBoundsKeyRef = useRef('');
 
-  routesRef.current = routes;
-  winningProviderRef.current = winningProvider;
-  decisionPointRef.current = decisionPoint;
-  vehiclePositionRef.current = vehiclePosition;
-  trafficColorRouteRef.current = trafficColorRoute;
   themeRef.current = theme;
   onPinDropRef.current = onPinDrop;
   pinDropEnabledRef.current = pinDropEnabled;
@@ -716,15 +721,17 @@ export function MapCanvas(props: MapCanvasProps) {
   const [fallbackReason, setFallbackReason] = useState('');
   const [retryToken, setRetryToken] = useState(0);
   const [mapReady, setMapReady] = useState(false);
+  const [styleEpoch, setStyleEpoch] = useState(0);
 
-  // Add/update custom vector/traffic/3D-building/Korean-label layers safely on every style.load
-  const syncStyleLayers = (map: maplibregl.Map, mode: RenderMode) => {
+  // Runs STRICTLY ONCE per style.load (never on GPS ticks): patches Korean labels, 3D buildings, icons & base layers
+  const setupStyleLayersOnce = (map: maplibregl.Map, mode: RenderMode) => {
     const activeTheme = themeRef.current;
 
     // 1. Force pure Korean vector labels (avoid Romanized English 'DONGTANSILLICHEON-RO') & soften 3D buildings
     if (mode === 'vector') {
       try {
         const styleLayers = map.getStyle()?.layers ?? [];
+        let mutated = 0;
         for (const layer of styleLayers) {
           if (
             layer.type === 'symbol' &&
@@ -739,6 +746,7 @@ export function MapCanvas(props: MapCanvasProps) {
               ['get', 'name'],
               ['get', 'name:latin'],
             ]);
+            mutated += 1;
           }
         }
         if (map.getLayer('building-3d')) {
@@ -748,6 +756,10 @@ export function MapCanvas(props: MapCanvasProps) {
             activeTheme === 'day' ? 0.34 : 0.42,
           );
           map.setLayerZoomRange('building-3d', 15, 24);
+          mutated += 2;
+        }
+        if (mutated > 0) {
+          energyProfiler.recordStyleMutation(mutated);
         }
       } catch {
         // Ignore if style schema differs
@@ -790,6 +802,7 @@ export function MapCanvas(props: MapCanvasProps) {
           },
           firstSymbolId,
         );
+        energyProfiler.recordStyleMutation(1);
       } catch {
         // Ignore if style schema lacks openmaptiles building source-layer
       }
@@ -817,25 +830,10 @@ export function MapCanvas(props: MapCanvasProps) {
       }
     }
 
-    const routesData = buildRoutesGeoJson(routesRef.current, winningProviderRef.current);
-    const trafficData = buildTrafficGeoJson(
-      routesRef.current,
-      winningProviderRef.current,
-      trafficColorRouteRef.current,
-    );
-    const connectorData = buildOffroadConnectorGeoJson(
-      vehiclePositionRef.current,
-      routesRef.current,
-      winningProviderRef.current,
-    );
-    const turnArrow = buildTurnArrowGeoJson(
-      decisionPointRef.current,
-      routesRef.current,
-      winningProviderRef.current,
-    );
+    const emptyFc = { type: 'FeatureCollection' as const, features: [] };
 
     if (!map.getSource('offroad-connector')) {
-      map.addSource('offroad-connector', { type: 'geojson', data: connectorData });
+      map.addSource('offroad-connector', { type: 'geojson', data: emptyFc });
       map.addLayer({
         id: 'offroad-connector-line',
         type: 'line',
@@ -848,12 +846,10 @@ export function MapCanvas(props: MapCanvasProps) {
           'line-dasharray': [2, 2],
         },
       });
-    } else {
-      (map.getSource('offroad-connector') as maplibregl.GeoJSONSource).setData(connectorData);
     }
 
     if (!map.getSource('routes')) {
-      map.addSource('routes', { type: 'geojson', data: routesData });
+      map.addSource('routes', { type: 'geojson', data: emptyFc });
       map.addLayer({
         id: 'routes-other',
         type: 'line',
@@ -903,12 +899,10 @@ export function MapCanvas(props: MapCanvasProps) {
           'line-opacity': 0.98,
         },
       });
-    } else {
-      (map.getSource('routes') as maplibregl.GeoJSONSource).setData(routesData);
     }
 
     if (!map.getSource('routes-traffic')) {
-      map.addSource('routes-traffic', { type: 'geojson', data: trafficData });
+      map.addSource('routes-traffic', { type: 'geojson', data: emptyFc });
       map.addLayer({
         id: 'routes-traffic-line',
         type: 'line',
@@ -920,8 +914,6 @@ export function MapCanvas(props: MapCanvasProps) {
           'line-opacity': 0.98,
         },
       });
-    } else {
-      (map.getSource('routes-traffic') as maplibregl.GeoJSONSource).setData(trafficData);
     }
 
     if (!map.getLayer('routes-winner-arrows') && map.hasImage('nv-chevron')) {
@@ -949,9 +941,8 @@ export function MapCanvas(props: MapCanvasProps) {
       }
     }
 
-    // 4. Bold white corner turn arrow on the road around upcoming decisionPoint (like KakaoNavi / Naver Maps)
     if (!map.getSource('turn-arrow-line')) {
-      map.addSource('turn-arrow-line', { type: 'geojson', data: turnArrow.line });
+      map.addSource('turn-arrow-line', { type: 'geojson', data: emptyFc });
       map.addLayer({
         id: 'turn-arrow-casing',
         type: 'line',
@@ -974,12 +965,10 @@ export function MapCanvas(props: MapCanvasProps) {
           'line-opacity': 0.98,
         },
       });
-    } else {
-      (map.getSource('turn-arrow-line') as maplibregl.GeoJSONSource).setData(turnArrow.line);
     }
 
     if (!map.getSource('turn-arrow-head')) {
-      map.addSource('turn-arrow-head', { type: 'geojson', data: turnArrow.head });
+      map.addSource('turn-arrow-head', { type: 'geojson', data: emptyFc });
       if (map.hasImage('nv-turn-head')) {
         try {
           map.addLayer({
@@ -999,20 +988,32 @@ export function MapCanvas(props: MapCanvasProps) {
           // ignore
         }
       }
-    } else {
-      (map.getSource('turn-arrow-head') as maplibregl.GeoJSONSource).setData(turnArrow.head);
     }
+
+    offroadVisibleRef.current = false;
   };
 
-  // Initialize MapLibre GL map (re-initializes when renderMode degrades vector -> raster or retryToken changes)
+  // Initialize MapLibre GL map (re-initializes only when renderMode degrades or user retries)
   useEffect(() => {
-    if (renderMode === 'svg' || !containerRef.current) return;
+    if (renderMode === 'svg') {
+      energyProfiler.setGpuMetrics({
+        pixelRatio: 1,
+        canvasWidth: 0,
+        canvasHeight: 0,
+        renderMode: 'svg',
+      });
+      return;
+    }
+    if (!containerRef.current) return;
 
     let errorCount = 0;
     let loadedAny = false;
     let disposed = false;
     let map: maplibregl.Map | null = null;
     setMapReady(false);
+    lastVehiclePoseRef.current = null;
+    lastCameraRef.current = null;
+    lastBoundsKeyRef.current = '';
 
     const degrade = (reason: string, forceSvg = false) => {
       if (disposed) return;
@@ -1024,6 +1025,12 @@ export function MapCanvas(props: MapCanvasProps) {
         setRenderMode('raster');
       }
     };
+
+    // Cap pixelRatio at 2x to cut iPhone 3x Retina WebGL fragment load by 55.6% while preserving crisp vector text
+    const cappedPixelRatio = Math.min(
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      2,
+    );
 
     const initialStyle =
       renderMode === 'vector'
@@ -1044,6 +1051,9 @@ export function MapCanvas(props: MapCanvasProps) {
         zoom: followVehicle ? 15.6 : 12.5,
         pitch: pitchDeg,
         maxPitch,
+        pixelRatio: cappedPixelRatio,
+        fadeDuration: 0,
+        maxTileCacheSize: 40,
         attributionControl: { compact: true },
       });
     } catch {
@@ -1053,12 +1063,27 @@ export function MapCanvas(props: MapCanvasProps) {
 
     mapRef.current = map;
 
+    const reportCanvasSize = () => {
+      if (!map) return;
+      const canvas = map.getCanvas();
+      energyProfiler.setGpuMetrics({
+        pixelRatio: cappedPixelRatio,
+        canvasWidth: canvas.width,
+        canvasHeight: canvas.height,
+        renderMode,
+      });
+    };
+
     map.on('style.load', () => {
       if (disposed || !map) return;
       loadedAny = true;
       setMapReady(true);
-      syncStyleLayers(map, renderMode);
+      setupStyleLayersOnce(map, renderMode);
+      reportCanvasSize();
+      setStyleEpoch((n) => n + 1);
     });
+
+    map.on('resize', reportCanvasSize);
 
     map.on('data', (e) => {
       if (e.dataType === 'source' && e.isSourceLoaded) {
@@ -1100,6 +1125,20 @@ export function MapCanvas(props: MapCanvasProps) {
       if (e.originalEvent) onUserPanRef.current?.();
     });
 
+    const onVisibility = () => {
+      if (disposed || !map) return;
+      if (document.hidden) {
+        map.stop();
+        energyProfiler.setMapPausedHidden(true);
+      } else {
+        energyProfiler.setMapPausedHidden(false);
+        map.resize();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+
     const timeout = window.setTimeout(() => {
       if (!loadedAny) {
         degrade(
@@ -1113,7 +1152,13 @@ export function MapCanvas(props: MapCanvasProps) {
     return () => {
       disposed = true;
       window.clearTimeout(timeout);
-      Object.values(markersRef.current).forEach((m) => m?.remove());
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      markersRef.current.origin?.remove();
+      markersRef.current.dest?.remove();
+      markersRef.current.dp?.remove();
+      markersRef.current.vehicle?.remove();
       markersRef.current = {};
       dynamicMarkersRef.current.forEach((m) => m.remove());
       dynamicMarkersRef.current = [];
@@ -1123,7 +1168,7 @@ export function MapCanvas(props: MapCanvasProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [renderMode, retryToken]);
 
-  // Switch OpenFreeMap day/night vector style cleanly when theme changes
+  // Switch OpenFreeMap day/night vector style cleanly only when theme actually changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || renderMode === 'svg') return;
@@ -1135,20 +1180,65 @@ export function MapCanvas(props: MapCanvasProps) {
       map.setPaintProperty('osm-tiles', 'raster-brightness-min', theme === 'day' ? 0.0 : 0.04);
       map.setPaintProperty('osm-tiles', 'raster-saturation', theme === 'day' ? 0.0 : -0.55);
       map.setPaintProperty('osm-tiles', 'raster-contrast', theme === 'day' ? 0.05 : 0.18);
+      energyProfiler.recordStyleMutation(4);
     }
   }, [theme, renderMode]);
 
-  // Sync GeoJSON routes, traffic overlay, waypoints, safety markers, and camera
+  // Effect A: Sync routes + traffic GeoJSON ONLY when routes, winner, traffic flag, or styleEpoch change
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || renderMode === 'svg' || styleEpoch === 0) return;
+    const routesSrc = map.getSource('routes') as maplibregl.GeoJSONSource | undefined;
+    const trafficSrc = map.getSource('routes-traffic') as maplibregl.GeoJSONSource | undefined;
+    if (!routesSrc || !trafficSrc) return;
+
+    routesSrc.setData(buildRoutesGeoJson(routes, winningProvider));
+    trafficSrc.setData(buildTrafficGeoJson(routes, winningProvider, trafficColorRoute));
+    energyProfiler.recordGeoJsonSetData(2);
+  }, [routes, winningProvider, trafficColorRoute, renderMode, styleEpoch]);
+
+  // Effect B: Sync road-surface corner turn arrow ONLY when decisionPoint or routes change
+  const decisionPointKey = decisionPoint
+    ? `${decisionPoint.lat.toFixed(5)},${decisionPoint.lng.toFixed(5)}`
+    : '';
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || renderMode === 'svg' || styleEpoch === 0) return;
+    const lineSrc = map.getSource('turn-arrow-line') as maplibregl.GeoJSONSource | undefined;
+    const headSrc = map.getSource('turn-arrow-head') as maplibregl.GeoJSONSource | undefined;
+    if (!lineSrc || !headSrc) return;
+
+    const turnArrow = buildTurnArrowGeoJson(decisionPoint, routes, winningProvider);
+    lineSrc.setData(turnArrow.line);
+    headSrc.setData(turnArrow.head);
+    energyProfiler.recordGeoJsonSetData(2);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decisionPointKey, routes, winningProvider, renderMode, styleEpoch]);
+
+  // Effect C: Sync dashed offroad connector ONLY when off-road (>18m) or clearing back onto road
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || renderMode === 'svg' || styleEpoch === 0) return;
+    const src = map.getSource('offroad-connector') as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+
+    const connectorData = buildOffroadConnectorGeoJson(vehiclePosition, routes, winningProvider);
+    const hasConnector = connectorData.features.length > 0;
+    if (!hasConnector && !offroadVisibleRef.current) {
+      return;
+    }
+    offroadVisibleRef.current = hasConnector;
+    src.setData(connectorData);
+    energyProfiler.recordGeoJsonSetData(1);
+  }, [vehiclePosition, routes, winningProvider, renderMode, styleEpoch]);
+
+  // Effect D: Sync static markers (origin/dest/dp) & vehicle marker without innerHTML rewrites
   useEffect(() => {
     const map = mapRef.current;
     if (!map || renderMode === 'svg') return;
 
-    if (map.isStyleLoaded()) {
-      syncStyleLayers(map, renderMode);
-    }
-
-    const ensureMarker = (
-      key: 'origin' | 'dest' | 'dp' | 'vehicle',
+    const ensureStaticMarker = (
+      key: 'origin' | 'dest' | 'dp',
       point: LatLng | null | undefined,
       html: string,
     ) => {
@@ -1163,35 +1253,88 @@ export function MapCanvas(props: MapCanvasProps) {
         markersRef.current[key] = new maplibregl.Marker({ element: el })
           .setLngLat([point.lng, point.lat])
           .addTo(map);
+        energyProfiler.recordDomMarkerCreate(1);
       } else {
         markersRef.current[key]!.setLngLat([point.lng, point.lat]);
-        markersRef.current[key]!.getElement().innerHTML = html;
       }
     };
 
-    ensureMarker(
+    ensureStaticMarker(
       'origin',
       origin,
       '<div style="width:14px;height:14px;border-radius:999px;background:#0f172a;border:3px solid #e2e8f0;box-shadow:0 0 8px rgba(0,0,0,.6)"></div>',
     );
-    ensureMarker(
+    ensureStaticMarker(
       'dest',
       destination,
       '<div style="width:16px;height:16px;border-radius:999px;background:#f43f5e;border:3px solid #fff;box-shadow:0 0 10px rgba(244,63,94,.7)"></div>',
     );
-    ensureMarker(
+    ensureStaticMarker(
       'dp',
       decisionPoint,
       '<div style="width:20px;height:20px;border-radius:999px;background:rgba(56,189,248,.22);border:2px solid #38bdf8;display:flex;align-items:center;justify-content:center"><div style="width:6px;height:6px;border-radius:999px;background:#e0f2fe"></div></div>',
     );
-    const arrowRotation = courseUp ? 0 : vehicleHeadingDeg;
-    ensureMarker(
-      'vehicle',
-      vehiclePosition,
-      `<div style="transform:rotate(${arrowRotation}deg);width:34px;height:34px;border-radius:999px;background:rgba(255,255,255,0.92);border:2.5px solid #2563eb;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(15,23,42,0.55)"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M12 3L19 20L12 16L5 20Z" fill="#2563eb" stroke="#0f172a" stroke-width="1.2"/></svg></div>`,
-    );
 
-    // Refresh waypoint & safety alert markers
+    if (!vehiclePosition) {
+      markersRef.current.vehicle?.remove();
+      delete markersRef.current.vehicle;
+      markersRef.current.vehicleArrowEl = null;
+      lastVehiclePoseRef.current = null;
+      return;
+    }
+
+    const arrowRotation = Math.round(courseUp ? 0 : vehicleHeadingDeg);
+    if (!markersRef.current.vehicle) {
+      const outer = document.createElement('div');
+      const inner = document.createElement('div');
+      inner.style.cssText = `transform:rotate(${arrowRotation}deg);width:34px;height:34px;border-radius:999px;background:rgba(255,255,255,0.92);border:2.5px solid #2563eb;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(15,23,42,0.55);will-change:transform`;
+      inner.innerHTML =
+        '<svg width="20" height="20" viewBox="0 0 24 24"><path d="M12 3L19 20L12 16L5 20Z" fill="#2563eb" stroke="#0f172a" stroke-width="1.2"/></svg>';
+      outer.appendChild(inner);
+      markersRef.current.vehicle = new maplibregl.Marker({ element: outer })
+        .setLngLat([vehiclePosition.lng, vehiclePosition.lat])
+        .addTo(map);
+      markersRef.current.vehicleArrowEl = inner;
+      lastVehiclePoseRef.current = {
+        lat: vehiclePosition.lat,
+        lng: vehiclePosition.lng,
+        rot: arrowRotation,
+      };
+      energyProfiler.recordDomMarkerCreate(1);
+    } else {
+      const prev = lastVehiclePoseRef.current;
+      const moved = prev ? haversineDistanceM(prev, vehiclePosition) : Infinity;
+      const rotDiff = prev ? Math.abs(signedAngleDiffDeg(prev.rot, arrowRotation)) : Infinity;
+      if (moved >= 0.5) {
+        markersRef.current.vehicle.setLngLat([vehiclePosition.lng, vehiclePosition.lat]);
+      }
+      if (rotDiff >= 2 && markersRef.current.vehicleArrowEl) {
+        markersRef.current.vehicleArrowEl.style.transform = `rotate(${arrowRotation}deg)`;
+      }
+      if (moved >= 0.5 || rotDiff >= 2) {
+        lastVehiclePoseRef.current = {
+          lat: vehiclePosition.lat,
+          lng: vehiclePosition.lng,
+          rot: arrowRotation,
+        };
+      }
+    }
+  }, [origin, destination, decisionPoint, vehiclePosition, vehicleHeadingDeg, courseUp, renderMode, retryToken]);
+
+  // Effect E: Sync waypoint & safety alert DOM markers ONLY when waypoints or safetyAlerts actually change
+  const dynamicMarkersKey = useMemo(() => {
+    const wpPart = waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('|');
+    const safePart = safetyAlerts
+      .slice(0, 14)
+      .map((a) => `${a.id}:${a.type}:${a.speedLimitKmh}`)
+      .join('|');
+    return `${wpPart}#${safePart}`;
+  }, [waypoints, safetyAlerts]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || renderMode === 'svg') return;
+
     dynamicMarkersRef.current.forEach((m) => m.remove());
     dynamicMarkersRef.current = [];
 
@@ -1203,7 +1346,8 @@ export function MapCanvas(props: MapCanvasProps) {
       );
     });
 
-    safetyAlerts.slice(0, 14).forEach((alert) => {
+    const cappedAlerts = safetyAlerts.slice(0, 14);
+    cappedAlerts.forEach((alert) => {
       const el = document.createElement('div');
       const isSchool = alert.type === 'SCHOOL_ZONE';
       const isBump = alert.type === 'SPEED_BUMP';
@@ -1219,21 +1363,60 @@ export function MapCanvas(props: MapCanvasProps) {
       );
     });
 
+    const createdCount = waypoints.length + cappedAlerts.length;
+    if (createdCount > 0) {
+      energyProfiler.recordDomMarkerCreate(createdCount);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dynamicMarkersKey, renderMode, retryToken]);
+
+  // Effect F: Camera tracking (with stationary jitter gate & hidden-tab pause) or overview fitBounds
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || renderMode === 'svg') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+
     if (followVehicle && vehiclePosition) {
       const dynamicZoom = computeDynamicDriveZoom(
         typeof speedKmh === 'number' ? speedKmh : 45,
         distanceToTurnM,
         pitchDeg > 0,
       );
+      const targetBearing = courseUp ? vehicleHeadingDeg : 0;
+      const prev = lastCameraRef.current;
+      if (prev) {
+        const movedM = haversineDistanceM(prev, vehiclePosition);
+        const bearingDiff = Math.abs(signedAngleDiffDeg(prev.bearing, targetBearing));
+        const zoomDiff = Math.abs(prev.zoom - dynamicZoom);
+        if (
+          prev.recenterNonce === recenterNonce &&
+          prev.pitch === pitchDeg &&
+          movedM < 2.5 &&
+          bearingDiff < 4 &&
+          zoomDiff < 0.15
+        ) {
+          energyProfiler.recordCameraEase(true);
+          return;
+        }
+      }
+      lastCameraRef.current = {
+        lat: vehiclePosition.lat,
+        lng: vehiclePosition.lng,
+        zoom: dynamicZoom,
+        bearing: targetBearing,
+        pitch: pitchDeg,
+        recenterNonce,
+      };
       map.easeTo({
         center: [vehiclePosition.lng, vehiclePosition.lat],
         zoom: dynamicZoom,
         pitch: pitchDeg,
-        bearing: courseUp ? vehicleHeadingDeg : 0,
+        bearing: targetBearing,
         padding: followPadding ?? { top: 0, bottom: 0, left: 0, right: 0 },
-        duration: 500,
+        duration: 320,
       });
-    } else if (!followVehicle && routes.length > 0 && recenterNonce === 0) {
+      energyProfiler.recordCameraEase(false);
+    } else if (!followVehicle) {
       const pts = collectBoundsPoints({
         routes,
         origin,
@@ -1242,49 +1425,42 @@ export function MapCanvas(props: MapCanvasProps) {
         decisionPoint,
         vehiclePosition,
       });
-      if (pts.length >= 2 && !markersRef.current.vehicle) {
-        const bounds = new maplibregl.LngLatBounds();
-        for (const p of pts) bounds.extend([p.lng, p.lat]);
-        map.fitBounds(bounds, { padding: 36, maxZoom: 15.5, duration: 350 });
+      if (pts.length === 0) return;
+      const boundsKey = `${recenterNonce}:${pts.length}:${pts[0].lat.toFixed(4)},${pts[0].lng.toFixed(4)}:${pts[pts.length - 1].lat.toFixed(4)},${pts[pts.length - 1].lng.toFixed(4)}`;
+      if (boundsKey === lastBoundsKeyRef.current) return;
+
+      if (routes.length > 0 && recenterNonce === 0 && markersRef.current.vehicle) {
+        return;
       }
-    } else {
-      const pts = collectBoundsPoints({
-        routes,
-        origin,
-        destination,
-        waypoints,
-        decisionPoint,
-        vehiclePosition,
-      });
+      lastBoundsKeyRef.current = boundsKey;
       if (pts.length >= 2) {
         const bounds = new maplibregl.LngLatBounds();
         for (const p of pts) bounds.extend([p.lng, p.lat]);
-        map.fitBounds(bounds, { padding: 36, maxZoom: 15.5, duration: 350 });
+        map.fitBounds(bounds, { padding: 36, maxZoom: 15.5, duration: 300 });
+        energyProfiler.recordCameraEase(false);
       } else if (pts.length === 1) {
-        map.easeTo({ center: [pts[0].lng, pts[0].lat], zoom: 14.8, duration: 250 });
+        map.easeTo({ center: [pts[0].lng, pts[0].lat], zoom: 14.8, duration: 220 });
+        energyProfiler.recordCameraEase(false);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    routes,
-    winningProvider,
-    decisionPoint,
+    followVehicle,
     vehiclePosition,
     vehicleHeadingDeg,
-    origin,
-    destination,
-    waypoints,
-    safetyAlerts,
     speedKmh,
     distanceToTurnM,
-    trafficColorRoute,
-    followVehicle,
     pitchDeg,
     courseUp,
     followPadding,
     recenterNonce,
-    theme,
+    routes,
+    origin,
+    destination,
+    waypoints,
+    decisionPoint,
     renderMode,
+    retryToken,
   ]);
 
   if (renderMode === 'svg') {

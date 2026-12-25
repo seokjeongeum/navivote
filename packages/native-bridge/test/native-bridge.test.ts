@@ -3,6 +3,8 @@ import test from 'node:test';
 import type { NextTurnVote } from '@navivote/consensus';
 import {
   buildLiveActivityState,
+  computeBatteryDrainRatePerHour,
+  NaviVoteDevicePower,
   NaviVoteLaneCapture,
   NaviVoteLiveActivity,
   parseLaneObservationJson,
@@ -151,4 +153,20 @@ test('parseLaneObservationJson validates structured Android/iOS payloads safely'
 
   assert.equal(parseLaneObservationJson('{bad json'), null);
   assert.equal(parseLaneObservationJson(JSON.stringify({ provider: 'unknown', lanes: [] })), null);
+});
+
+test('NaviVoteDevicePower Web fallback and computeBatteryDrainRatePerHour work cleanly', async () => {
+  const power = await NaviVoteDevicePower.getPowerSnapshot();
+  assert.equal(power.supported, false);
+  assert.equal(power.batteryLevelPct, null);
+  assert.equal(power.thermalState, 'unknown');
+  assert.ok(power.sampledAt > 0);
+
+  // 8% drop in 30 minutes => 16.0%/h
+  assert.equal(computeBatteryDrainRatePerHour(90, 82, 30 * 60_000), 16);
+  // Charging (end > start) clamps drain to 0%/h
+  assert.equal(computeBatteryDrainRatePerHour(50, 62, 20 * 60_000), 0);
+  // Too short (<30s) or invalid percentage => null
+  assert.equal(computeBatteryDrainRatePerHour(90, 89, 10_000), null);
+  assert.equal(computeBatteryDrainRatePerHour(120, 80, 600_000), null);
 });

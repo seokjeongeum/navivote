@@ -127,6 +127,22 @@ export class NavigationTracker {
     };
   }
 
+  /**
+   * Lightweight GPS heartbeat for stationary jitter ticks: keeps stale-GPS timer fresh
+   * without running polyline snapping, turn voting, or route re-queries.
+   */
+  public heartbeatGps(nowMs: number, accuracyM?: number): GpsHealthStatus {
+    this.lastGpsAtMs = nowMs;
+    this.lastAccuracyM = accuracyM;
+    this.offRouteStreak = 0;
+    const isWeakAcc = typeof accuracyM === 'number' && accuracyM > WEAK_GPS_ACCURACY_M;
+    return {
+      isTunnelOrWeak: isWeakAcc,
+      staleMs: 0,
+      accuracyM,
+    };
+  }
+
   private isIgnoringEarlyTurn(vote: NextTurnVote | null): boolean {
     if (!vote) return false;
     if (vote.tieBreakReason === 'IGNORE_EARLIEST_TURN') return true;
@@ -258,6 +274,7 @@ export class NavigationTracker {
       trigger = 'TURN_COMPLETED';
       this.pendingTurnRequery = false;
     } else if (
+      !isStationary &&
       this.config.periodicRefreshMs &&
       elapsedSinceFetchMs >= this.config.periodicRefreshMs &&
       cooldownRemainingMs === 0

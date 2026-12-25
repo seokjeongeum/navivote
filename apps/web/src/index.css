@@ -422,14 +422,13 @@ select {
   width: 58px;
   height: 58px;
   border-radius: 999px;
-  background: rgba(11, 18, 34, 0.88);
+  background: rgba(11, 18, 34, 0.93);
   border: 2.5px solid rgba(226, 232, 240, 0.82);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  backdrop-filter: blur(8px);
 }
 
 .hud-speed-value {
@@ -462,7 +461,7 @@ select {
   width: 38px;
   height: 38px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.88);
+  background: rgba(15, 23, 42, 0.93);
   border: 1px solid rgba(148, 163, 184, 0.42);
   color: #f8fafc;
   display: flex;
@@ -472,11 +471,10 @@ select {
   font-weight: 800;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
   cursor: pointer;
-  backdrop-filter: blur(8px);
 }
 
 .hud-fab.active {
-  background: rgba(37, 99, 235, 0.9);
+  background: rgba(37, 99, 235, 0.92);
   border-color: #60a5fa;
 }
 
@@ -502,7 +500,7 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: rgba(248, 250, 252, 0.94);
+  background: rgba(248, 250, 252, 0.96);
   color: #0f172a;
   padding: 5px 12px;
   border-radius: 999px;
@@ -516,14 +514,13 @@ select {
 }
 
 .hud-dock-card {
-  background: rgba(15, 23, 42, 0.92);
+  background: rgba(15, 23, 42, 0.95);
   border: 1px solid rgba(148, 163, 184, 0.28);
   border-radius: 18px;
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  backdrop-filter: blur(12px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
 }
 
@@ -879,12 +876,11 @@ select {
 
 /* JunctionZoomCard */
 .junction-zoom-card {
-  background: rgba(15, 23, 42, 0.94);
+  background: rgba(15, 23, 42, 0.96);
   border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 14px;
   overflow: hidden;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(10px);
 }
 
 .junction-sign-header {
@@ -1264,13 +1260,12 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(15, 23, 42, 0.94);
   border: 1px solid rgba(148, 163, 184, 0.35);
   color: #f8fafc;
   padding: 7px 12px;
   border-radius: 999px;
   font-size: 12.5px;
-  backdrop-filter: blur(10px);
 }
 
 .safety-dot {
@@ -1283,7 +1278,7 @@ select {
 
 .safety-mode-switch {
   border: 1px solid rgba(148, 163, 184, 0.35);
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(15, 23, 42, 0.94);
   color: #e2e8f0;
   border-radius: 999px;
   padding: 6px 10px;
@@ -1293,7 +1288,6 @@ select {
   align-items: center;
   gap: 4px;
   cursor: pointer;
-  backdrop-filter: blur(10px);
 }
 
 .safety-sim-speed-bar {
@@ -1307,7 +1301,7 @@ select {
 
 .safety-spd-chip {
   border: 1px solid rgba(148, 163, 184, 0.35);
-  background: rgba(15, 23, 42, 0.85);
+  background: rgba(15, 23, 42, 0.9);
   color: #cbd5e1;
   border-radius: 999px;
   padding: 4px 9px;
@@ -1342,14 +1336,13 @@ select {
   width: 64px;
   height: 64px;
   border-radius: 999px;
-  background: rgba(11, 18, 34, 0.88);
+  background: rgba(11, 18, 34, 0.93);
   border: 2.5px solid rgba(226, 232, 240, 0.86);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(8px);
 }
 
 .hud-speedo-num {
@@ -1534,8 +1527,7 @@ select {
 .voter-compact-strip {
   width: 100%;
   border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(15, 23, 42, 0.86);
-  backdrop-filter: blur(10px);
+  background: rgba(15, 23, 42, 0.93);
   border-radius: 11px;
   padding: 5px 8px;
   display: flex;
@@ -1701,5 +1693,50 @@ select {
     width: 30px;
     height: 30px;
     border-radius: 8px;
+  }
+}
+
+/* ===== Phase 14 iPhone Battery & Energy Profiler UI ===== */
+.energy-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.energy-metric-cell {
+  background: #0b1222;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.energy-metric-cell strong {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.energy-session-box {
+  background: #0b1222;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  .voice-mic-btn.listening,
+  .hud-speedo-floating.overspeed,
+  .speed-sign-circle.pulse-danger {
+    animation: none !important;
   }
 }

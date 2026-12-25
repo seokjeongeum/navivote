@@ -11,24 +11,43 @@ import {
 import {
   Activity,
   ArrowLeft,
+  BatteryCharging,
   CheckCircle2,
   Circle,
+  Copy,
+  Download,
   ExternalLink,
+  Gauge,
   Globe,
   Image as ImageIcon,
   LocateFixed,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Volume2,
 } from 'lucide-react';
+import {
+  computeBatteryDrainRatePerHour,
+  type DevicePowerSnapshot,
+} from '@navivote/native-bridge';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LaneGuidanceBar } from '../components/LaneGuidanceBar';
 import { requestConsensus } from '../services/apiClient';
 import { buildProviderDeepLinks } from '../services/deepLinks';
+import {
+  clearBatterySessions,
+  energyProfiler,
+  loadBatterySessions,
+  probeFrameRateAndLowPower,
+  saveBatterySession,
+  type BatteryDriveSession,
+  type EnergySnapshot,
+} from '../services/energyProfiler';
 import { formatDurationKo, PROVIDER_COLOR } from '../services/format';
 import { analyzeLaneBarScreenshot } from '../services/laneScreenshotAnalyzer';
 import {
+  getDevicePowerSnapshot,
   getNativeBridgeCapabilities,
   getRuntimeLabelKo,
   isNativeRuntime,
@@ -116,6 +135,111 @@ export function DiagnosticsScreen({
   const [checklist, setChecklist] = useState<DiagChecklist>(() => loadDiagChecklist());
   const [laneNote, setLaneNote] = useState<string | null>(null);
   const [laneCountInput, setLaneCountInput] = useState<number>(7);
+
+  // Section 8: iPhone Battery & Energy Profiler state
+  const [energySnap, setEnergySnap] = useState<EnergySnapshot>(() => energyProfiler.getSnapshot());
+  const [devicePower, setDevicePower] = useState<DevicePowerSnapshot | null>(null);
+  const [probingFps, setProbingFps] = useState(false);
+  const [energyNote, setEnergyNote] = useState<string | null>(null);
+  const [batterySessions, setBatterySessions] = useState<BatteryDriveSession[]>(() =>
+    loadBatterySessions(),
+  );
+  const [sessionStartPct, setSessionStartPct] = useState<string>('');
+  const [sessionEndPct, setSessionEndPct] = useState<string>('');
+  const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
+
+  useEffect(() => {
+    const refreshPower = () => {
+      void getDevicePowerSnapshot().then((snap) => {
+        setDevicePower(snap);
+        if (snap.batteryLevelPct !== null && sessionStartedAt === null) {
+          setSessionStartPct((prev) => (prev === '' ? String(snap.batteryLevelPct) : prev));
+        }
+      });
+    };
+    refreshPower();
+    const id = window.setInterval(() => {
+      setEnergySnap(energyProfiler.getSnapshot());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sessionStartedAt]);
+
+  const handleRunFpsProbe = async () => {
+    setProbingFps(true);
+    setEnergyNote('1.2초 동안 프레임 주기를 측정 중…');
+    try {
+      const probe = await probeFrameRateAndLowPower(1200);
+      setEnergySnap(energyProfiler.getSnapshot());
+      setEnergyNote(
+        probe.lowPowerSuspected
+          ? `측정 완료: 평균 ${probe.avgFps} fps — iOS 저전력 모드(30fps 상한) 감지됨`
+          : `측정 완료: 평균 ${probe.avgFps} fps (정상 주사율)`,
+      );
+    } finally {
+      setProbingFps(false);
+    }
+  };
+
+  const handleCopyEnergyJson = async () => {
+    const json = energyProfiler.exportReportJson(devicePower);
+    try {
+      await navigator.clipboard?.writeText(json);
+      setEnergyNote('에너지 프로파일 JSON을 클립보드에 복사했습니다.');
+    } catch {
+      setEnergyNote('클립보드 복사 권한이 없어 JSON 저장 버튼을 이용해 주세요.');
+    }
+  };
+
+  const handleDownloadEnergyJson = () => {
+    const json = energyProfiler.exportReportJson(devicePower);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `navivote-energy-profile-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setEnergyNote('에너지 프로파일 JSON 파일을 저장했습니다.');
+  };
+
+  const handleStartBatterySession = () => {
+    const parsed = Number(sessionStartPct);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      setEnergyNote('시작 배터리(%)를 0~100 사이 숫자로 입력해 주세요.');
+      return;
+    }
+    energyProfiler.reset();
+    setEnergySnap(energyProfiler.getSnapshot());
+    setSessionStartedAt(Date.now());
+    setEnergyNote(`실주행 배터리 측정 시작 (${parsed}%) — 주행 후 종료 %를 입력해 주세요.`);
+  };
+
+  const handleFinishBatterySession = () => {
+    if (sessionStartedAt === null) return;
+    const startVal = Number(sessionStartPct);
+    const endVal = Number(sessionEndPct);
+    const endedAt = Date.now();
+    const durationMs = Math.max(30_000, endedAt - sessionStartedAt);
+    const rate = computeBatteryDrainRatePerHour(startVal, endVal, durationMs);
+    if (rate === null) {
+      setEnergyNote('시작/종료 배터리(%)를 0~100 사이 숫자로 확인해 주세요.');
+      return;
+    }
+    const next = saveBatterySession({
+      id: `bat:${endedAt}`,
+      startedAt: sessionStartedAt,
+      endedAt,
+      durationMs,
+      startPct: startVal,
+      endPct: endVal,
+      drainPctPerHour: rate,
+      runtime: getRuntimeLabelKo(),
+    });
+    setBatterySessions(next);
+    setSessionStartedAt(null);
+    setSessionEndPct('');
+    setEnergyNote(`측정 완료: ${startVal}% → ${endVal}% (시간당 약 ${rate}%/h 소모)`);
+  };
 
   const laneVotePreview = useMemo(
     () => voteLaneGuidance(capturedLaneObservations, settings.priorityOrder),
@@ -796,6 +920,261 @@ export function DiagnosticsScreen({
             차로 관측 초기화
           </button>
         )}
+      </div>
+
+      {/* 8. iPhone Battery & Energy Profiler (live telemetry + native power/thermal + real-drive %/h logger) */}
+      <div className="card stack" data-testid="energy-profiler-section">
+        <div className="row-between" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <p className="section-label" style={{ margin: 0 }}>
+            8. iPhone 배터리 &amp; 에너지 프로파일러
+          </p>
+          <span
+            className={`pill tabular ${
+              energySnap.grade === 'LOW'
+                ? 'pill-unanimous'
+                : energySnap.grade === 'MODERATE'
+                  ? 'pill-majority'
+                  : energySnap.grade === 'HIGH'
+                    ? 'pill-tie'
+                    : 'pill-error'
+            }`}
+            style={{ whiteSpace: 'nowrap' }}
+          >
+            <BatteryCharging size={12} /> {energySnap.gradeKo} ({energySnap.energyScore}/100)
+          </span>
+        </div>
+
+        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+          <span className="pill tabular">
+            배터리:{' '}
+            {devicePower?.batteryLevelPct !== null && devicePower?.batteryLevelPct !== undefined
+              ? `${devicePower.batteryLevelPct}% (${
+                  devicePower.batteryState === 'charging'
+                    ? '충전중'
+                    : devicePower.batteryState === 'full'
+                      ? '완충'
+                      : '방전중'
+                })`
+              : 'Safari 미제공 (하단 수동 기록)'}
+          </span>
+          <span className={`pill ${devicePower?.lowPowerMode || energySnap.frameProbe?.lowPowerSuspected ? 'pill-tie' : ''}`}>
+            저전력:{' '}
+            {devicePower?.lowPowerMode
+              ? 'ON (OS)'
+              : energySnap.frameProbe
+                ? energySnap.frameProbe.lowPowerSuspected
+                  ? `의심 (${energySnap.frameProbe.avgFps}fps)`
+                  : `OFF (${energySnap.frameProbe.avgFps}fps)`
+                : '미측정'}
+          </span>
+          {devicePower && devicePower.thermalState !== 'unknown' && (
+            <span
+              className={`pill ${
+                devicePower.thermalState === 'nominal'
+                  ? 'pill-unanimous'
+                  : devicePower.thermalState === 'fair'
+                    ? 'pill-tie'
+                    : 'pill-error'
+              }`}
+            >
+              발열:{' '}
+              {devicePower.thermalState === 'nominal'
+                ? '정상'
+                : devicePower.thermalState === 'fair'
+                  ? '경미'
+                  : devicePower.thermalState === 'serious'
+                    ? '주의'
+                    : '심각'}
+            </span>
+          )}
+        </div>
+
+        <div className="energy-metric-grid tabular">
+          <div className="energy-metric-cell">
+            <span className="muted">WebGL 해상도</span>
+            <strong>
+              {energySnap.gpu.canvasWidth > 0
+                ? `${energySnap.gpu.canvasWidth}×${energySnap.gpu.canvasHeight}`
+                : '대기'}
+            </strong>
+            <span className="muted">
+              dpr {energySnap.gpu.pixelRatio}x / {energySnap.gpu.backingMegapixels}MP (화면 {energySnap.gpu.devicePixelRatio}x)
+            </span>
+          </div>
+          <div className="energy-metric-cell">
+            <span className="muted">스타일 변경</span>
+            <strong>{energySnap.ratesPerMin.styleMutations}/분</strong>
+            <span className="muted">누적 {energySnap.counts.styleMutations}회</span>
+          </div>
+          <div className="energy-metric-cell">
+            <span className="muted">GeoJSON setData</span>
+            <strong>{energySnap.ratesPerMin.geojsonSetData}/분</strong>
+            <span className="muted">누적 {energySnap.counts.geojsonSetData}회</span>
+          </div>
+          <div className="energy-metric-cell">
+            <span className="muted">DOM 마커 생성</span>
+            <strong>{energySnap.ratesPerMin.domMarkerChurn}/분</strong>
+            <span className="muted">누적 {energySnap.counts.domMarkerCreates}회 · HTML 0</span>
+          </div>
+          <div className="energy-metric-cell">
+            <span className="muted">카메라 easeTo</span>
+            <strong>{energySnap.ratesPerMin.cameraEaseCalls}/분</strong>
+            <span className="muted">정차 스킵 {energySnap.counts.cameraSkippedStationary}회</span>
+          </div>
+          <div className="energy-metric-cell">
+            <span className="muted">HUD 리렌더</span>
+            <strong>{energySnap.ratesPerMin.hudRenders}/분</strong>
+            <span className="muted">GPS 정차스킵 {energySnap.counts.gpsTicksSkippedStationary}회</span>
+          </div>
+          <div className="energy-metric-cell">
+            <span className="muted">네트워크 · 5G 기상</span>
+            <strong>{energySnap.ratesPerMin.networkTotal}/분</strong>
+            <span className="muted">버스트 병합 {energySnap.counts.coalescedNetworkBursts}회</span>
+          </div>
+          <div className="energy-metric-cell">
+            <span className="muted">AudioContext DSP</span>
+            <strong>{energySnap.audio.state}</strong>
+            <span className="muted">
+              가동 {energySnap.audio.awakePct}% · 절전 {energySnap.audio.suspendCount}회
+            </span>
+          </div>
+        </div>
+
+        <div className="muted tabular" style={{ fontSize: 11 }}>
+          측정 경과 {energySnap.elapsedSec}초 · Live Activity 갱신 {energySnap.counts.liveActivityUpdates}회
+          (쓰로틀 {energySnap.counts.liveActivitySkippedThrottle}회) · WakeLock{' '}
+          {energySnap.wakeLockActive ? '활성' : '해제'} · 백그라운드 숨김 {energySnap.counts.visibilityHiddenTransitions}회
+        </div>
+
+        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={probingFps}
+            onClick={() => void handleRunFpsProbe()}
+          >
+            <Gauge size={13} /> {probingFps ? '측정 중…' : 'FPS/저전력 측정'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void handleCopyEnergyJson()}
+          >
+            <Copy size={13} /> JSON 복사
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={handleDownloadEnergyJson}
+          >
+            <Download size={13} /> JSON 저장
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              energyProfiler.reset();
+              setEnergySnap(energyProfiler.getSnapshot());
+              setEnergyNote('에너지 카운터를 초기화했습니다.');
+            }}
+          >
+            <RotateCcw size={13} /> 초기화
+          </button>
+        </div>
+
+        {energyNote && (
+          <div className="alert-box alert-info" style={{ fontSize: 11.5, padding: '6px 10px' }}>
+            {energyNote}
+          </div>
+        )}
+
+        <div className="energy-session-box stack">
+          <div className="row-between" style={{ fontSize: 12 }}>
+            <strong>실주행 배터리 소모율 (%/시간) 기록기</strong>
+            {sessionStartedAt !== null && (
+              <span className="pill pill-majority tabular" style={{ fontSize: 10 }}>
+                측정 중 ({Math.max(1, Math.round((Date.now() - sessionStartedAt) / 60_000))}분)
+              </span>
+            )}
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              inputMode="numeric"
+              className="input-field"
+              placeholder="시작 %"
+              value={sessionStartPct}
+              onChange={(e) => setSessionStartPct(e.target.value)}
+              style={{ flex: 1, minHeight: 34, padding: '4px 8px', fontSize: 12 }}
+            />
+            <input
+              type="number"
+              min={0}
+              max={100}
+              inputMode="numeric"
+              className="input-field"
+              placeholder="종료 %"
+              value={sessionEndPct}
+              disabled={sessionStartedAt === null}
+              onChange={(e) => setSessionEndPct(e.target.value)}
+              style={{ flex: 1, minHeight: 34, padding: '4px 8px', fontSize: 12 }}
+            />
+            {sessionStartedAt === null ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={handleStartBatterySession}
+                style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                기록 시작
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-sm btn-success"
+                onClick={handleFinishBatterySession}
+                style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                종료·계산
+              </button>
+            )}
+          </div>
+
+          {batterySessions.length > 0 && (
+            <div className="stack" style={{ gap: 4 }}>
+              {batterySessions.slice(0, 4).map((s) => (
+                <div
+                  key={s.id}
+                  className="row-between tabular"
+                  style={{
+                    fontSize: 11,
+                    background: '#090e1a',
+                    padding: '5px 8px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <span>
+                    {s.startPct}% → {s.endPct}% ({Math.max(1, Math.round(s.durationMs / 60_000))}분 · {s.runtime})
+                  </span>
+                  <strong style={{ color: s.drainPctPerHour <= 15 ? '#34d399' : '#fbbf24' }}>
+                    {s.drainPctPerHour}%/h
+                  </strong>
+                </div>
+              ))}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setBatterySessions(clearBatterySessions())}
+                style={{ alignSelf: 'flex-end', fontSize: 11, minHeight: 26, padding: '0 8px' }}
+              >
+                기록 비우기
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

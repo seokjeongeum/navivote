@@ -5,6 +5,7 @@ import {
   interpolateAlongPolyline,
   NavigationTracker,
   resolveAutoDayNight,
+  signedAngleDiffDeg,
   snapPointToPolyline,
   type LatLng,
   type NextTurnVote,
@@ -46,6 +47,7 @@ import { TurnBanner } from '../components/TurnBanner';
 import { TurnListSheet } from '../components/TurnListSheet';
 import { VoterBadges } from '../components/VoterBadges';
 import { fetchSafetyNearby, requestConsensus, reverseGeocode } from '../services/apiClient';
+import { energyProfiler } from '../services/energyProfiler';
 import {
   formatArrivalClockKo,
   formatDistanceKo,
@@ -62,6 +64,7 @@ import {
   playArrivalChime,
   playOffRouteAlert,
   playOverspeedBeep,
+  suspendSoundEffectsNow,
   unlockSoundEffects,
 } from '../services/soundEffects';
 import {
@@ -91,10 +94,9 @@ interface DriveHudScreenProps {
 }
 
 const FOLLOW_PADDING = { top: 155, bottom: 150, left: 16, right: 16 };
-const DONG_REFRESH_MIN_MS = 45_000;
-const DONG_REFRESH_MIN_MOVE_M = 350;
-const SAFETY_REFRESH_MIN_MS = 45_000;
-const SAFETY_REFRESH_MIN_MOVE_M = 500;
+// Coalesce dong + safety refreshes into a single 5G/LTE radio burst window (60s & 500m)
+const COALESCED_CONTEXT_REFRESH_MS = 60_000;
+const COALESCED_CONTEXT_MIN_MOVE_M = 500;
 const PREFERENCES: RoutePreference[] = ['RECOMMENDED', 'FASTEST', 'TOLL_FREE', 'HIGHWAY_FIRST'];
 
 function offsetPerpendicular(pt: LatLng, headingDeg: number, rightMeters: number): LatLng {
@@ -149,6 +151,7 @@ export function DriveHudScreen({
   onOpenDiagnostics,
   onExit,
 }: DriveHudScreenProps) {
+  energyProfiler.recordHudRender();
   const wakeLocked = useScreenWakeLock(true);
   const trackerRef = useRef<NavigationTracker>(
     new NavigationTracker({
@@ -162,8 +165,7 @@ export function DriveHudScreen({
   const offRouteTicksLeftRef = useRef(0);
   const initializedRef = useRef(false);
   const startedAtRef = useRef(Date.now());
-  const lastDongFetchRef = useRef<{ at: number; pt: LatLng | null }>({ at: 0, pt: null });
-  const lastSafetyFetchRef = useRef<{ at: number; pt: LatLng | null }>({ at: 0, pt: null });
+  const lastContextFetchRef = useRef<{ at: number; pt: LatLng | null }>({ at: 0, pt: null });
   const spokenSafetyRef = useRef<Set<string>>(new Set());
   const lastOverspeedBeepRef = useRef(0);
   const arrivedTriggeredRef = useRef(false);
@@ -233,6 +235,7 @@ export function DriveHudScreen({
   simTunnelRef.current = simTunnel;
 
   const followPadding = useMemo(() => FOLLOW_PADDING, []);
+  const handleUserPan = useCallback(() => setFollowMode(false), []);
 
   const recordVoteWithStats = useCallback(
     (nextVote: NextTurnVote, trigger: TrackerTrigger, timestamp: number) => {
@@ -267,55 +270,54 @@ export function DriveHudScreen({
     return () => window.clearTimeout(t);
   }, [hudNotice]);
 
-  // Periodic clock & stale GPS check (every 2s)
+  // Arrival clock & solar elevation ticker every 30s (arrival clock only shows HH:MM; avoids 2s full HUD re-renders)
   useEffect(() => {
     const id = window.setInterval(() => {
-      const now = Date.now();
-      setNowMs(now);
-      if (driveMode === 'gps') {
-        const health = trackerRef.current.getGpsHealth(now);
-        setGpsTunnelOrWeak(health.isTunnelOrWeak);
-      }
-    }, 2000);
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Stale GPS check every 3s in real GPS mode only; updates state strictly when boolean flips
+  useEffect(() => {
+    if (driveMode !== 'gps') return;
+    const id = window.setInterval(() => {
+      const health = trackerRef.current.getGpsHealth(Date.now());
+      setGpsTunnelOrWeak((prev) => (prev === health.isTunnelOrWeak ? prev : health.isTunnelOrWeak));
+    }, 3000);
     return () => window.clearInterval(id);
   }, [driveMode]);
 
+  // Coalesce reverse geocode + nearby safety alerts into ONE 5G/LTE radio burst (60s & 500m)
   const maybeRefreshDongAndSafety = useCallback(async (pt: LatLng, force = false) => {
     const now = Date.now();
-    const prevDong = lastDongFetchRef.current;
-    const movedDong = prevDong.pt ? haversineDistanceM(prevDong.pt, pt) : Infinity;
-    if (force || (now - prevDong.at >= DONG_REFRESH_MIN_MS && movedDong >= DONG_REFRESH_MIN_MOVE_M)) {
-      lastDongFetchRef.current = { at: now, pt };
-      reverseGeocode({
-        apiBaseUrl: settingsRef.current.apiBaseUrl,
-        point: pt,
-        mode: settingsRef.current.mode,
-      })
-        .then((res) => {
-          if (res.label) {
-            setDongLabel(res.label);
-          } else if (settingsRef.current.mode === 'live') {
-            setDongLabel(`${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}`);
-          }
-        })
-        .catch(() => {});
+    const prev = lastContextFetchRef.current;
+    const moved = prev.pt ? haversineDistanceM(prev.pt, pt) : Infinity;
+    if (
+      !force &&
+      (now - prev.at < COALESCED_CONTEXT_REFRESH_MS || moved < COALESCED_CONTEXT_MIN_MOVE_M)
+    ) {
+      return;
     }
 
-    const prevSafety = lastSafetyFetchRef.current;
-    const movedSafety = prevSafety.pt ? haversineDistanceM(prevSafety.pt, pt) : Infinity;
-    if (force || (now - prevSafety.at >= SAFETY_REFRESH_MIN_MS && movedSafety >= SAFETY_REFRESH_MIN_MOVE_M)) {
-      lastSafetyFetchRef.current = { at: now, pt };
-      fetchSafetyNearby({
-        apiBaseUrl: settingsRef.current.apiBaseUrl,
-        point: pt,
-        radiusM: 1800,
-        mode: settingsRef.current.mode,
-      })
-        .then((res) => {
-          setSafetyAlerts(res.alerts);
-          setOsmMaxSpeedKmh(res.osmMaxSpeedKmh);
-        })
-        .catch(() => {});
+    lastContextFetchRef.current = { at: now, pt };
+    energyProfiler.recordCoalescedBurst();
+    const { apiBaseUrl, mode } = settingsRef.current;
+    const [dongRes, safetyRes] = await Promise.allSettled([
+      reverseGeocode({ apiBaseUrl, point: pt, mode }),
+      fetchSafetyNearby({ apiBaseUrl, point: pt, radiusM: 1800, mode }),
+    ]);
+
+    if (dongRes.status === 'fulfilled') {
+      if (dongRes.value.label) {
+        setDongLabel(dongRes.value.label);
+      } else if (mode === 'live') {
+        setDongLabel(`${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)}`);
+      }
+    }
+    if (safetyRes.status === 'fulfilled') {
+      setSafetyAlerts(safetyRes.value.alerts);
+      setOsmMaxSpeedKmh(safetyRes.value.osmMaxSpeedKmh);
     }
   }, []);
 
@@ -349,6 +351,7 @@ export function DriveHudScreen({
 
     return () => {
       stopSpeech();
+      suspendSoundEffectsNow();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -502,7 +505,7 @@ export function DriveHudScreen({
     [maybeRefreshDongAndSafety, reQueryConsensus, triggerArrivalOnce],
   );
 
-  // Simulator 1 Hz loop
+  // Simulator 1 Hz loop (pauses cleanly when tab is hidden)
   useEffect(() => {
     if (driveMode !== 'sim') return;
     if (!playing) {
@@ -510,6 +513,7 @@ export function DriveHudScreen({
       return;
     }
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const curRoutes = routesRef.current;
       const winRoute =
         curRoutes.find((r) => r.provider === voteRef.current.winningProvider) ?? curRoutes[0];
@@ -542,21 +546,43 @@ export function DriveHudScreen({
         );
       }
 
+      energyProfiler.recordGpsTick(false);
       handleTick(nextPt, interp.bearingDeg, approxKmh, simTunnelRef.current ? 180 : 8);
     }, 1000);
 
     return () => window.clearInterval(id);
   }, [driveMode, handleTick, playing, speed, triggerArrivalOnce]);
 
-  // Real GPS watchPosition loop
+  // Real GPS watchPosition loop (with stationary jitter filter to prevent idle HUD/WebGL churn)
   useEffect(() => {
     if (driveMode !== 'gps') return;
 
+    let lastAccepted: { pt: LatLng; heading: number; atMs: number } | null = null;
     const handle = watchPlatformPosition(
       (fix) => {
-        const heading = fix.headingDeg ?? 0;
+        const now = Date.now();
+        const pt: LatLng = { lat: fix.latitude, lng: fix.longitude };
+        const heading = fix.headingDeg ?? lastAccepted?.heading ?? 0;
         const kmh = fix.speedMs !== null ? Math.max(0, Math.round(fix.speedMs * 3.6)) : 0;
-        handleTick({ lat: fix.latitude, lng: fix.longitude }, heading, kmh, fix.accuracy);
+
+        if (
+          lastAccepted &&
+          kmh < 3 &&
+          haversineDistanceM(lastAccepted.pt, pt) < 4 &&
+          Math.abs(signedAngleDiffDeg(lastAccepted.heading, heading)) < 8 &&
+          now - lastAccepted.atMs < 5_000
+        ) {
+          const health = trackerRef.current.heartbeatGps(now, fix.accuracy);
+          setGpsTunnelOrWeak((prev) =>
+            prev === health.isTunnelOrWeak ? prev : health.isTunnelOrWeak,
+          );
+          energyProfiler.recordGpsTick(true);
+          return;
+        }
+
+        lastAccepted = { pt, heading, atMs: now };
+        energyProfiler.recordGpsTick(false);
+        handleTick(pt, heading, kmh, fix.accuracy);
       },
       (msg) => {
         setHudNotice(`GPS 수신 오류: ${msg}`);
@@ -784,7 +810,7 @@ export function DriveHudScreen({
         courseUp={is3D}
         followPadding={followPadding}
         recenterNonce={recenterNonce}
-        onUserPan={() => setFollowMode(false)}
+        onUserPan={handleUserPan}
         height="100%"
       />
 
@@ -821,9 +847,8 @@ export function DriveHudScreen({
               padding: '5px 10px',
               fontSize: 11,
               borderColor: 'rgba(245,158,11,0.6)',
-              background: 'rgba(120,53,15,0.78)',
+              background: 'rgba(120,53,15,0.92)',
               color: '#fde68a',
-              backdropFilter: 'blur(8px)',
             }}
           >
             {quotaWarnings.join(' · ')}
@@ -835,8 +860,7 @@ export function DriveHudScreen({
             style={{
               padding: '5px 10px',
               fontSize: 11,
-              backdropFilter: 'blur(8px)',
-              background: 'rgba(15, 23, 42, 0.85)',
+              background: 'rgba(15, 23, 42, 0.94)',
             }}
           >
             <div className="row-between" style={{ gap: 6 }}>

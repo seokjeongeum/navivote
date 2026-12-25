@@ -132,3 +132,23 @@ npm run cap:prepare:ios       # apps/web/ios (SPM) 생성 + Info.plist (tmap/nma
    adb install -r app-release.apk
    ```
    (출력되는 `Failure [INSTALL_FAILED_...]` 코드로 원인을 즉시 특정할 수 있습니다.)
+
+---
+
+## 6. iPhone 배터리 실측 프로파일링 가이드 (Safari PWA & Capacitor iOS)
+
+NaviVote는 **3D 벡터 지도·한국어 라벨·슬림 HUD의 시각 품질을 유지**하면서 iPhone 발열과 배터리 소모를 최소화하도록 내부 엔진이 최적화되어 있습니다:
+- **MapLibre GPU/WebWorker**: iPhone 3x Retina에서 `pixelRatio`를 `2`로 제한(픽셀 연산 55.6% 절감), `fadeDuration: 0`, `maxTileCacheSize: 40`, 주행 중 `setLayoutProperty`/GeoJSON `setData`/DOM 마커 재생성 0회, 정차 시 카메라 `easeTo` 스킵 및 백그라운드 숨김 정지.
+- **WebKit Metal 합성기**: 실시간 3D WebGL 위 `backdrop-filter: blur()`를 전부 고대비 솔리드 레이어로 대체해 매 프레임 오프스크린 Gaussian blur 패스를 제거.
+- **오디오·모뎀·GPS·Live Activity**: 효과음 종료 `1.5초` 후 `AudioContext.suspend()`, 정차 중 `75초` 정기 경로 재조회 일시 중단, 행정동+안전운전 `60초/500m` 단일 버스트 병합, 네이티브 GPS 1 Hz(`1000ms`), iOS ActivityKit `≥12초` 또는 회전/합의 변경 시에만 갱신.
+
+### 실기기 측정 절차
+1. **앱 내 실시간 프로파일러 (Safari PWA · iOS 앱 공통)**:
+   - `설정 → 실기기 진단 열기 → 8. iPhone 배터리 & 에너지 프로파일러`로 이동합니다.
+   - 주행 시작 전 **시작 배터리(%)**를 입력하고 `기록 시작`을 누른 뒤 15~30분 주행 후 **종료 배터리(%)**를 입력하면 실제 **`%/시간`** 소모율과 GPU/GeoJSON/마커/네트워크/AudioContext 세부 지표를 JSON으로 내보낼 수 있습니다.
+   - Safari WebKit은 개인정보 정책상 `navigator.getBattery()`를 숨기므로, **`FPS / 저전력 측정 (1.2초)`** 버튼으로 iOS 저전력 모드(30fps 제한) 여부를 즉시 점검할 수 있습니다. (Capacitor iOS 네이티브 앱에서는 `UIDevice.batteryLevel`과 `ProcessInfo.thermalState`가 자동 표시됩니다.)
+2. **Mac + iPhone Safari Web Inspector (정밀 타임라인)**:
+   - iPhone `설정 → 앱 → Safari → 고급 → 웹 속성(Web Inspector)` ON → Mac USB 연결 → Mac Safari `개발자용 → [내 iPhone] → navivote.vercel.app`.
+   - **Timelines → CPU / Energy Impact** 탭에서 주행 중 `Energy Impact`가 `Low`~`Medium`으로 유지되는지, 그리고 콘솔에서 `window.__NAVIVOTE_ENERGY__.getSnapshot()`으로 실시간 카운터를 교차 확인할 수 있습니다.
+3. **Xcode Instruments Energy Log (Capacitor iOS 네이티브 앱)**:
+   - Xcode에서 실기기 연결 후 `Product → Profile (⌘I) → Energy Log`로 GPU / Network / Location / Overhead 4개 트랙의 20점 척도 에너지 점수를 기록합니다.

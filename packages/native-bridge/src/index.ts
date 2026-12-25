@@ -58,6 +58,23 @@ export interface NaviVoteLaneCapturePlugin {
   ): Promise<PluginListenerHandle>;
 }
 
+export type DeviceBatteryState = 'unknown' | 'unplugged' | 'charging' | 'full';
+export type DeviceThermalState = 'nominal' | 'fair' | 'serious' | 'critical' | 'unknown';
+
+export interface DevicePowerSnapshot {
+  supported: boolean;
+  platform: string;
+  batteryLevelPct: number | null;
+  batteryState: DeviceBatteryState;
+  lowPowerMode: boolean;
+  thermalState: DeviceThermalState;
+  sampledAt: number;
+}
+
+export interface NaviVoteDevicePowerPlugin {
+  getPowerSnapshot(): Promise<DevicePowerSnapshot>;
+}
+
 class NaviVoteLiveActivityWeb implements NaviVoteLiveActivityPlugin {
   async isSupported(): Promise<{ supported: boolean; platform: string }> {
     return { supported: false, platform: Capacitor.getPlatform() };
@@ -112,6 +129,54 @@ class NaviVoteLaneCaptureWeb implements NaviVoteLaneCapturePlugin {
   }
 }
 
+interface NavigatorWithBattery {
+  getBattery?: () => Promise<{
+    level: number;
+    charging: boolean;
+  }>;
+}
+
+class NaviVoteDevicePowerWeb implements NaviVoteDevicePowerPlugin {
+  async getPowerSnapshot(): Promise<DevicePowerSnapshot> {
+    const platform = Capacitor.getPlatform();
+    const sampledAt = Date.now();
+    if (typeof navigator !== 'undefined') {
+      const nav = navigator as NavigatorWithBattery;
+      if (typeof nav.getBattery === 'function') {
+        try {
+          const b = await nav.getBattery();
+          const pct = Number.isFinite(b.level) ? Math.round(b.level * 100) : null;
+          const batteryState: DeviceBatteryState = b.charging
+            ? pct === 100
+              ? 'full'
+              : 'charging'
+            : 'unplugged';
+          return {
+            supported: true,
+            platform,
+            batteryLevelPct: pct,
+            batteryState,
+            lowPowerMode: false,
+            thermalState: 'unknown',
+            sampledAt,
+          };
+        } catch {
+          // Fall through to unsupported web snapshot (iOS Safari WebKit omits Battery API)
+        }
+      }
+    }
+    return {
+      supported: false,
+      platform,
+      batteryLevelPct: null,
+      batteryState: 'unknown',
+      lowPowerMode: false,
+      thermalState: 'unknown',
+      sampledAt,
+    };
+  }
+}
+
 export const NaviVoteLiveActivity = registerPlugin<NaviVoteLiveActivityPlugin>(
   'NaviVoteLiveActivity',
   {
@@ -123,6 +188,13 @@ export const NaviVoteLaneCapture = registerPlugin<NaviVoteLaneCapturePlugin>(
   'NaviVoteLaneCapture',
   {
     web: () => new NaviVoteLaneCaptureWeb(),
+  },
+);
+
+export const NaviVoteDevicePower = registerPlugin<NaviVoteDevicePowerPlugin>(
+  'NaviVoteDevicePower',
+  {
+    web: () => new NaviVoteDevicePowerWeb(),
   },
 );
 
@@ -222,4 +294,30 @@ export function parseLaneObservationJson(raw: string | null | undefined): Provid
   } catch {
     return null;
   }
+}
+
+/**
+ * Computes percentage-points-per-hour battery drain rate from a real drive session.
+ * Returns null if inputs are invalid or duration is under 30 seconds.
+ */
+export function computeBatteryDrainRatePerHour(
+  startPct: number,
+  endPct: number,
+  durationMs: number,
+): number | null {
+  if (
+    !Number.isFinite(startPct) ||
+    !Number.isFinite(endPct) ||
+    !Number.isFinite(durationMs) ||
+    startPct < 0 ||
+    startPct > 100 ||
+    endPct < 0 ||
+    endPct > 100 ||
+    durationMs < 30_000
+  ) {
+    return null;
+  }
+  const deltaPct = Math.max(0, startPct - endPct);
+  const hours = durationMs / 3_600_000;
+  return Number((deltaPct / hours).toFixed(1));
 }

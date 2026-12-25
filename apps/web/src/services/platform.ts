@@ -3,13 +3,16 @@ import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import {
   buildLiveActivityState,
+  NaviVoteDevicePower,
   NaviVoteLaneCapture,
   NaviVoteLiveActivity,
   parseLaneObservationJson,
+  type DevicePowerSnapshot,
   type LiveActivityStatePayload,
 } from '@navivote/native-bridge';
 import type { NextTurnVote, NormalizedRoute, ProviderLaneObservation } from '@navivote/consensus';
 import type { ProviderDeepLink } from './deepLinks';
+import { energyProfiler } from './energyProfiler';
 
 export type RuntimePlatform = 'web' | 'ios' | 'android';
 
@@ -126,7 +129,7 @@ export function watchPlatformPosition(
             maximumAge: 1000,
             timeout: 10000,
             interval: 1000,
-            minimumUpdateInterval: 500,
+            minimumUpdateInterval: 1000,
             enableLocationFallback: true,
           },
           (position, err) => {
@@ -248,6 +251,29 @@ export async function openExternalNavLink(link: ProviderDeepLink): Promise<{
   return { openedVia: 'app' };
 }
 
+const LIVE_ACTIVITY_MIN_INTERVAL_MS = 12_000;
+let lastLiveActivityState: LiveActivityStatePayload | null = null;
+let lastLiveActivitySentAt = 0;
+
+export function shouldSendLiveActivityUpdate(
+  prev: LiveActivityStatePayload | null,
+  next: LiveActivityStatePayload,
+  nowMs: number,
+  lastSentAtMs: number,
+  minIntervalMs = LIVE_ACTIVITY_MIN_INTERVAL_MS,
+): boolean {
+  if (!prev) return true;
+  if (
+    prev.statusLabel !== next.statusLabel ||
+    prev.primaryManeuver !== next.primaryManeuver ||
+    prev.primaryRoadName !== next.primaryRoadName ||
+    prev.remainingMinutesText !== next.remainingMinutesText
+  ) {
+    return true;
+  }
+  return nowMs - lastSentAtMs >= minIntervalMs;
+}
+
 export async function startNativeLiveActivity(params: {
   destinationName: string;
   vote: NextTurnVote;
@@ -259,10 +285,16 @@ export async function startNativeLiveActivity(params: {
   if (!isNativeRuntime()) return { started: false, activityId: null };
   try {
     const state: LiveActivityStatePayload = buildLiveActivityState(params);
-    return await NaviVoteLiveActivity.startActivity({
+    const res = await NaviVoteLiveActivity.startActivity({
       destinationName: params.destinationName,
       state,
     });
+    if (res.started) {
+      lastLiveActivityState = state;
+      lastLiveActivitySentAt = Date.now();
+      energyProfiler.recordLiveActivityUpdate(false);
+    }
+    return res;
   } catch {
     return { started: false, activityId: null };
   }
@@ -277,8 +309,16 @@ export async function updateNativeLiveActivity(params: {
 }): Promise<boolean> {
   if (!isNativeRuntime()) return false;
   try {
+    const nowMs = Date.now();
     const state = buildLiveActivityState(params);
+    if (!shouldSendLiveActivityUpdate(lastLiveActivityState, state, nowMs, lastLiveActivitySentAt)) {
+      energyProfiler.recordLiveActivityUpdate(true);
+      return false;
+    }
+    lastLiveActivityState = state;
+    lastLiveActivitySentAt = nowMs;
     const res = await NaviVoteLiveActivity.updateActivity({ state });
+    energyProfiler.recordLiveActivityUpdate(false);
     return res.updated;
   } catch {
     return false;
@@ -286,12 +326,30 @@ export async function updateNativeLiveActivity(params: {
 }
 
 export async function endNativeLiveActivity(): Promise<boolean> {
+  lastLiveActivityState = null;
+  lastLiveActivitySentAt = 0;
   if (!isNativeRuntime()) return false;
   try {
     const res = await NaviVoteLiveActivity.endActivity();
     return res.ended;
   } catch {
     return false;
+  }
+}
+
+export async function getDevicePowerSnapshot(): Promise<DevicePowerSnapshot> {
+  try {
+    return await NaviVoteDevicePower.getPowerSnapshot();
+  } catch {
+    return {
+      supported: false,
+      platform: getRuntimePlatform(),
+      batteryLevelPct: null,
+      batteryState: 'unknown',
+      lowPowerMode: false,
+      thermalState: 'unknown',
+      sampledAt: Date.now(),
+    };
   }
 }
 

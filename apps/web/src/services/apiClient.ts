@@ -16,6 +16,7 @@ import type {
   NearbyCategoryResponse,
   SafetyNearbyResponse,
 } from '../types/app';
+import { energyProfiler } from './energyProfiler';
 
 function resolveBaseUrl(overrideUrl: string): string {
   const cleaned = overrideUrl.trim().replace(/\/+$/, '');
@@ -33,6 +34,7 @@ async function readJson<T>(res: Response): Promise<T> {
 }
 
 export async function fetchHealth(apiBaseUrl: string): Promise<HealthResponse> {
+  energyProfiler.recordNetworkRequest('health');
   const base = resolveBaseUrl(apiBaseUrl);
   const res = await fetch(`${base}/health`);
   return readJson<HealthResponse>(res);
@@ -44,6 +46,7 @@ export async function searchPlaces(params: {
   mode: ApiMode;
   near?: LatLng;
 }): Promise<{ mode: ApiMode; places: PlaceCandidate[]; errors: ProviderError[] }> {
+  energyProfiler.recordNetworkRequest('places');
   const base = resolveBaseUrl(params.apiBaseUrl);
   const qs = new URLSearchParams({
     q: params.query,
@@ -67,6 +70,7 @@ export async function reverseGeocode(params: {
   regionType: 'H' | 'B' | null;
   errors: ProviderError[];
 }> {
+  energyProfiler.recordNetworkRequest('reverse');
   const base = resolveBaseUrl(params.apiBaseUrl);
   const qs = new URLSearchParams({
     lat: String(params.point.lat),
@@ -84,6 +88,7 @@ export async function searchNearbyCategory(params: {
   radiusM?: number;
   mode: ApiMode;
 }): Promise<NearbyCategoryResponse> {
+  energyProfiler.recordNetworkRequest('places');
   const base = resolveBaseUrl(params.apiBaseUrl);
   const qs = new URLSearchParams({
     category: params.category,
@@ -102,6 +107,7 @@ export async function fetchSafetyNearby(params: {
   radiusM?: number;
   mode: ApiMode;
 }): Promise<SafetyNearbyResponse> {
+  energyProfiler.recordNetworkRequest('safety');
   const base = resolveBaseUrl(params.apiBaseUrl);
   const qs = new URLSearchParams({
     lat: String(params.point.lat),
@@ -129,6 +135,7 @@ export async function requestConsensus(params: {
   forceTie?: boolean;
   laneObservations?: ProviderLaneObservation[];
 }): Promise<ConsensusResponse> {
+  energyProfiler.recordNetworkRequest('consensus');
   const base = resolveBaseUrl(params.apiBaseUrl);
   const res = await fetch(`${base}/api/routes/consensus`, {
     method: 'POST',

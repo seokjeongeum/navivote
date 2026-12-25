@@ -1020,4 +1020,27 @@ describe('Phase 11 parity helpers: traffic segments, dynamic zoom, and safety al
     assert.equal(evalDongtan.upcomingSpeedBump?.item.id, 'bump-105');
     assert.ok(Math.abs((evalDongtan.upcomingSpeedBump?.distanceM ?? 0) - 105) <= 3);
   });
+
+  it('pauses PERIODIC_REFRESH while parked (<8 km/h) and supports lightweight heartbeatGps', () => {
+    const tracker = new NavigationTracker({ periodicRefreshMs: 75_000 });
+    const routes = [
+      buildStraightThenTurnRoute('tmap', 'RIGHT', 300),
+      buildStraightThenTurnRoute('naver', 'RIGHT', 305),
+      buildStraightThenTurnRoute('kakao', 'RIGHT', 310),
+    ];
+    tracker.setRoutes(routes, [], 1_000);
+
+    // Parked for 3 minutes: PERIODIC_REFRESH must NOT fire while stationary
+    const parked = tracker.onGpsTick(ORIGIN, 181_000, 12, 0);
+    assert.equal(parked.trigger, 'NONE');
+
+    // heartbeatGps keeps stale GPS health fresh without running route votes
+    const hb = tracker.heartbeatGps(185_000, 10);
+    assert.equal(hb.isTunnelOrWeak, false);
+    assert.equal(tracker.getGpsHealth(187_000).isTunnelOrWeak, false);
+
+    // Once driving resumes (>= 8 km/h) past 75s, PERIODIC_REFRESH fires cleanly
+    const moving = tracker.onGpsTick(offsetPoint(ORIGIN, 30, 0), 190_000, 10, 28);
+    assert.equal(moving.trigger, 'PERIODIC_REFRESH');
+  });
 });

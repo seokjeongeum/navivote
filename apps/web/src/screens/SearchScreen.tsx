@@ -147,8 +147,11 @@ export function SearchScreen({
     }
   }, [health, settings.apiBaseUrl, settings.mode]);
 
+  const didAutoLocateRef = useRef(false);
+
   useEffect(() => {
-    if (isNativeRuntime()) {
+    if (isNativeRuntime() && !didAutoLocateRef.current) {
+      didAutoLocateRef.current = true;
       void locateCurrentOrigin();
     }
     return () => {

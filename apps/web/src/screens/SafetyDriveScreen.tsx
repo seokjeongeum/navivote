@@ -5,6 +5,7 @@ import {
   haversineDistanceM,
   interpolateAlongPolyline,
   resolveAutoDayNight,
+  signedAngleDiffDeg,
   type LatLng,
   type NearbyPoiCategory,
   type PlaceCandidate,
@@ -24,13 +25,14 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapCanvas } from '../components/MapCanvas';
 import { NearbyPoiSheet } from '../components/NearbyPoiSheet';
 import { SpeedLimitWidget } from '../components/SpeedLimitWidget';
 import { fetchSafetyNearby, reverseGeocode } from '../services/apiClient';
+import { energyProfiler } from '../services/energyProfiler';
 import { watchPlatformPosition } from '../services/platform';
-import { playOverspeedBeep } from '../services/soundEffects';
+import { playOverspeedBeep, suspendSoundEffectsNow } from '../services/soundEffects';
 import { speakCameraAlertKo, speakSchoolZoneAlertKo, stopSpeech } from '../services/speech';
 import { useScreenWakeLock } from '../services/wakeLock';
 import type { AppSettings, DriveMode, ThemeMode } from '../types/app';
@@ -60,6 +62,8 @@ const DONGTAN_SAFETY_LOOP: LatLng[] = [
 const LOOP_CUM = computeCumulativeDistances(DONGTAN_SAFETY_LOOP);
 const LOOP_TOTAL_M = LOOP_CUM[LOOP_CUM.length - 1] || 1500;
 const SAFETY_PADDING = { top: 120, bottom: 185, left: 16, right: 16 };
+const COALESCED_CONTEXT_REFRESH_MS = 60_000;
+const COALESCED_CONTEXT_MIN_MOVE_M = 500;
 
 export function SafetyDriveScreen({
   initialDriveMode,
@@ -70,6 +74,7 @@ export function SafetyDriveScreen({
   onSelectDestination,
   onExit,
 }: SafetyDriveScreenProps) {
+  energyProfiler.recordHudRender();
   useScreenWakeLock(true);
 
   const [driveMode, setDriveMode] = useState<DriveMode>(initialDriveMode);
@@ -91,96 +96,116 @@ export function SafetyDriveScreen({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const simDistRef = useRef(0);
-  const lastSafetyFetchRef = useRef<{ at: number; pt: LatLng | null }>({ at: 0, pt: null });
-  const lastDongFetchRef = useRef<{ at: number; pt: LatLng | null }>({ at: 0, pt: null });
+  const lastContextFetchRef = useRef<{ at: number; pt: LatLng | null }>({ at: 0, pt: null });
   const spokenAlertsRef = useRef<Set<string>>(new Set());
   const lastBeepAtRef = useRef(0);
+
+  const handleUserPan = useCallback(() => setFollowMode(false), []);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => {
       window.clearInterval(id);
       stopSpeech();
+      suspendSoundEffectsNow();
     };
   }, []);
 
-  // Fetch nearby safety alerts + dong label when moving >= 400m or first load
+  // Coalesce safety alerts + dong reverse geocode into a single radio burst (60s & 500m)
   useEffect(() => {
     const now = Date.now();
-    const lastSafety = lastSafetyFetchRef.current;
+    const last = lastContextFetchRef.current;
     if (
-      !lastSafety.pt ||
-      (now - lastSafety.at > 45_000 && haversineDistanceM(lastSafety.pt, vehiclePos) > 400)
+      !last.pt ||
+      (now - last.at >= COALESCED_CONTEXT_REFRESH_MS &&
+        haversineDistanceM(last.pt, vehiclePos) >= COALESCED_CONTEXT_MIN_MOVE_M)
     ) {
-      lastSafetyFetchRef.current = { at: now, pt: vehiclePos };
-      fetchSafetyNearby({
-        apiBaseUrl: settings.apiBaseUrl,
-        point: vehiclePos,
-        radiusM: 1800,
-        mode: driveMode === 'sim' ? 'mock' : settings.mode,
-      })
-        .then((res) => {
-          setSafetyAlerts(res.alerts);
-          setOsmMaxSpeedKmh(res.osmMaxSpeedKmh);
-        })
-        .catch(() => {});
-    }
-
-    const lastDong = lastDongFetchRef.current;
-    if (
-      !lastDong.pt ||
-      (now - lastDong.at > 40_000 && haversineDistanceM(lastDong.pt, vehiclePos) > 350)
-    ) {
-      lastDongFetchRef.current = { at: now, pt: vehiclePos };
-      reverseGeocode({
-        apiBaseUrl: settings.apiBaseUrl,
-        point: vehiclePos,
-        mode: driveMode === 'sim' ? 'mock' : settings.mode,
-      })
-        .then((res) => {
-          if (res.label) setDongLabel(res.label);
-        })
-        .catch(() => {});
+      lastContextFetchRef.current = { at: now, pt: vehiclePos };
+      energyProfiler.recordCoalescedBurst();
+      const apiMode = driveMode === 'sim' ? 'mock' : settings.mode;
+      void Promise.allSettled([
+        fetchSafetyNearby({
+          apiBaseUrl: settings.apiBaseUrl,
+          point: vehiclePos,
+          radiusM: 1800,
+          mode: apiMode,
+        }),
+        reverseGeocode({
+          apiBaseUrl: settings.apiBaseUrl,
+          point: vehiclePos,
+          mode: apiMode,
+        }),
+      ]).then(([safetyRes, dongRes]) => {
+        if (safetyRes.status === 'fulfilled') {
+          setSafetyAlerts(safetyRes.value.alerts);
+          setOsmMaxSpeedKmh(safetyRes.value.osmMaxSpeedKmh);
+        }
+        if (dongRes.status === 'fulfilled' && dongRes.value.label) {
+          setDongLabel(dongRes.value.label);
+        }
+      });
     }
   }, [vehiclePos, settings.apiBaseUrl, settings.mode, driveMode]);
 
-  // Real GPS watch mode
+  // Real GPS watch mode (with stationary jitter filter to prevent idle HUD/WebGL wakeups)
   useEffect(() => {
     if (driveMode !== 'gps') return;
     let prevPos: LatLng | null = null;
+    let prevHeading = 0;
+    let prevAcceptedAt = 0;
     const handle = watchPlatformPosition(
       (fix) => {
+        const now = Date.now();
         const nextPt = { lat: fix.latitude, lng: fix.longitude };
-        setVehiclePos(nextPt);
         const speed =
           fix.speedMs !== null && Number.isFinite(fix.speedMs)
             ? Math.max(0, Math.round(fix.speedMs * 3.6))
             : 0;
-        setSpeedKmh(speed);
+        let nextHeading = prevHeading;
         if (fix.headingDeg !== null && Number.isFinite(fix.headingDeg)) {
-          setHeadingDeg(fix.headingDeg);
+          nextHeading = fix.headingDeg;
         } else if (prevPos && haversineDistanceM(prevPos, nextPt) > 4) {
-          setHeadingDeg(bearingDeg(prevPos, nextPt));
+          nextHeading = bearingDeg(prevPos, nextPt);
         }
+
+        if (
+          prevPos &&
+          speed < 3 &&
+          haversineDistanceM(prevPos, nextPt) < 4 &&
+          Math.abs(signedAngleDiffDeg(prevHeading, nextHeading)) < 8 &&
+          now - prevAcceptedAt < 5_000
+        ) {
+          energyProfiler.recordGpsTick(true);
+          return;
+        }
+
+        energyProfiler.recordGpsTick(false);
         prevPos = nextPt;
+        prevHeading = nextHeading;
+        prevAcceptedAt = now;
+        setVehiclePos(nextPt);
+        setSpeedKmh(speed);
+        setHeadingDeg(nextHeading);
       },
       () => {},
     );
     return () => handle.stop();
   }, [driveMode]);
 
-  // Simulated free-drive loop along Dongtan 9-dong
+  // Simulated 1 Hz free-drive loop along Dongtan 9-dong (aligned with real 1 Hz GPS cadence)
   useEffect(() => {
     if (driveMode !== 'sim' || !simPlaying) return;
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const mps = simTargetSpeedKmh / 3.6;
-      const nextDist = (simDistRef.current + mps * 0.5) % LOOP_TOTAL_M;
+      const nextDist = (simDistRef.current + mps * 1.0) % LOOP_TOTAL_M;
       simDistRef.current = nextDist;
       const interp = interpolateAlongPolyline(DONGTAN_SAFETY_LOOP, LOOP_CUM, nextDist);
+      energyProfiler.recordGpsTick(false);
       setVehiclePos(interp.point);
       setHeadingDeg(interp.bearingDeg);
       setSpeedKmh(simTargetSpeedKmh);
-    }, 500);
+    }, 1000);
     return () => window.clearInterval(id);
   }, [driveMode, simPlaying, simTargetSpeedKmh]);
 
@@ -259,7 +284,7 @@ export function SafetyDriveScreen({
           courseUp={followMode}
           followPadding={SAFETY_PADDING}
           recenterNonce={recenterNonce}
-          onUserPan={() => setFollowMode(false)}
+          onUserPan={handleUserPan}
           fullBleed
           hideMapBadge
           height="100%"
