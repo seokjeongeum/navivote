@@ -7,6 +7,7 @@ import {
   computeDynamicDriveZoom,
   computeSolarElevationDeg,
   evaluateSafetyAlerts,
+  extractUpcomingHighwayFacilities,
   haversineDistanceM,
   inferKoreanRoadSpeedLimitKmh,
   NavigationTracker,
@@ -1042,5 +1043,136 @@ describe('Phase 11 parity helpers: traffic segments, dynamic zoom, and safety al
     // Once driving resumes (>= 8 km/h) past 75s, PERIODIC_REFRESH fires cleanly
     const moving = tracker.onGpsTick(offsetPoint(ORIGIN, 30, 0), 190_000, 10, 28);
     assert.equal(moving.trigger, 'PERIODIC_REFRESH');
+  });
+});
+
+describe('Phase 16 highway facilities extractor (IC / JC / TOLLGATE / REST_AREA)', () => {
+  it('extracts upcoming Korean highway facilities sorted by distance, caps at 3, and hides on urban streets', () => {
+    const hwRoute: NormalizedRoute = {
+      provider: 'tmap',
+      preference: 'HIGHWAY_FIRST',
+      fetchedAt: 1000,
+      summary: { totalDistanceM: 25_000, totalDurationSec: 1200, tollFareKrw: 1400 },
+      polyline: [ORIGIN, offsetPoint(ORIGIN, 25_000, 0)],
+      cumulativeDistancesM: [0, 25_000],
+      steps: [
+        {
+          index: 0,
+          point: offsetPoint(ORIGIN, 1_100, 0),
+          cumulativeDistanceM: 1_100,
+          stepDistanceM: 1_100,
+          stepDurationSec: 70,
+          maneuver: 'HIGHWAY_ENTER',
+          rawTypeCode: 0,
+          roadName: '경부고속도로',
+          instruction: '기흥동탄IC 방면 경부고속도로 진입',
+        },
+        {
+          index: 1,
+          point: offsetPoint(ORIGIN, 6_200, 0),
+          cumulativeDistanceM: 6_200,
+          stepDistanceM: 5_100,
+          stepDurationSec: 210,
+          maneuver: 'STRAIGHT',
+          rawTypeCode: 0,
+          roadName: '경부고속도로',
+          instruction: '기흥휴게소 방면 직진',
+        },
+        {
+          index: 2,
+          point: offsetPoint(ORIGIN, 12_800, 0),
+          cumulativeDistanceM: 12_800,
+          stepDistanceM: 6_600,
+          stepDurationSec: 260,
+          maneuver: 'STRAIGHT',
+          rawTypeCode: 0,
+          roadName: '경부고속도로',
+          instruction: '서울톨게이트 통과',
+        },
+        {
+          index: 3,
+          point: offsetPoint(ORIGIN, 18_500, 0),
+          cumulativeDistanceM: 18_500,
+          stepDistanceM: 5_700,
+          stepDurationSec: 240,
+          maneuver: 'HIGHWAY_EXIT',
+          rawTypeCode: 0,
+          roadName: '판교JC',
+          instruction: '판교JC 수도권제1순환 방면 진출',
+        },
+        {
+          index: 4,
+          point: offsetPoint(ORIGIN, 25_000, 0),
+          cumulativeDistanceM: 25_000,
+          stepDistanceM: 6_500,
+          stepDurationSec: 420,
+          maneuver: 'DESTINATION',
+          rawTypeCode: 0,
+          roadName: '판교역',
+          instruction: '판교역 도착',
+        },
+      ],
+    };
+
+    // Approaching 기흥동탄IC (1.1km ahead) -> activates Highway Mode and caps to 3 facilities
+    const startState = extractUpcomingHighwayFacilities(hwRoute, 0, 90, 3);
+    assert.equal(startState.isHighwayMode, true);
+    assert.equal(startState.currentHighwayName, '경부고속도로');
+    assert.equal(startState.facilities.length, 3);
+    assert.deepEqual(
+      startState.facilities.map((f) => [f.kind, f.name]),
+      [
+        ['IC', '기흥동탄IC'],
+        ['REST_AREA', '기흥휴게소'],
+        ['TOLLGATE', '서울톨게이트'],
+      ],
+    );
+    assert.equal(startState.facilities[0].distanceAheadM, 1_100);
+    assert.equal(startState.facilities[0].etaMin, 1);
+
+    // Mid-highway (7km along, past 기흥휴게소) -> shows 서울톨게이트 & 판교JC
+    const midState = extractUpcomingHighwayFacilities(hwRoute, 7_000, 100, 3);
+    assert.equal(midState.isHighwayMode, true);
+    assert.equal(midState.currentHighwayName, '경부고속도로');
+    assert.deepEqual(
+      midState.facilities.map((f) => [f.kind, f.name]),
+      [
+        ['TOLLGATE', '서울톨게이트'],
+        ['JC', '판교JC'],
+      ],
+    );
+    assert.equal(midState.facilities[0].distanceAheadM, 5_800);
+
+    // Pure city route with no IC/JC/TG/RestArea stays hidden (isHighwayMode = false)
+    const cityRoute: NormalizedRoute = {
+      ...hwRoute,
+      steps: [
+        {
+          index: 0,
+          point: offsetPoint(ORIGIN, 400, 0),
+          cumulativeDistanceM: 400,
+          stepDistanceM: 400,
+          stepDurationSec: 40,
+          maneuver: 'LEFT',
+          rawTypeCode: 0,
+          roadName: '양재대로',
+          instruction: '양재대로 방면 좌회전',
+        },
+        {
+          index: 1,
+          point: offsetPoint(ORIGIN, 1_200, 0),
+          cumulativeDistanceM: 1_200,
+          stepDistanceM: 800,
+          stepDurationSec: 80,
+          maneuver: 'RIGHT',
+          rawTypeCode: 0,
+          roadName: '방배로',
+          instruction: '방배로 우회전',
+        },
+      ],
+    };
+    const cityState = extractUpcomingHighwayFacilities(cityRoute, 100, 45, 3);
+    assert.equal(cityState.isHighwayMode, false);
+    assert.equal(cityState.facilities.length, 0);
   });
 });

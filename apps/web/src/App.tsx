@@ -5,14 +5,10 @@ import type {
   WaypointInput,
 } from '@navivote/consensus';
 import { History, Navigation, Search, Settings } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { DiagnosticsScreen } from './screens/DiagnosticsScreen';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { DriveHudScreen } from './screens/DriveHudScreen';
 import { PreviewScreen } from './screens/PreviewScreen';
-import { SafetyDriveScreen } from './screens/SafetyDriveScreen';
 import { SearchScreen } from './screens/SearchScreen';
-import { SettingsScreen } from './screens/SettingsScreen';
-import { VoteLogScreen } from './screens/VoteLogScreen';
 import { fetchHealth, requestConsensus } from './services/apiClient';
 import { subscribeNativeLaneObservations } from './services/platform';
 import {
@@ -40,6 +36,27 @@ import type {
   TripPlan,
   VoteLogEntry,
 } from './types/app';
+
+const DiagnosticsScreen = lazy(() =>
+  import('./screens/DiagnosticsScreen').then((m) => ({ default: m.DiagnosticsScreen })),
+);
+const SettingsScreen = lazy(() =>
+  import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })),
+);
+const VoteLogScreen = lazy(() =>
+  import('./screens/VoteLogScreen').then((m) => ({ default: m.VoteLogScreen })),
+);
+const SafetyDriveScreen = lazy(() =>
+  import('./screens/SafetyDriveScreen').then((m) => ({ default: m.SafetyDriveScreen })),
+);
+
+const LazyScreenFallback = (
+  <div className="screen-scroll">
+    <div className="card muted" style={{ textAlign: 'center', padding: 24, fontSize: 13 }}>
+      화면 불러오는 중…
+    </div>
+  </div>
+);
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -235,15 +252,17 @@ export function App() {
   return (
     <div className="app-frame">
       {safetyDrive && (
-        <SafetyDriveScreen
-          initialDriveMode={safetyDrive.mode}
-          initialLocation={safetyDrive.initialLocation}
-          settings={settings}
-          onToggleTts={() => updateSettings({ ttsEnabled: !settings.ttsEnabled })}
-          onChangeThemeMode={(themeMode) => updateSettings({ themeMode })}
-          onSelectDestination={handleSafetySelectDestination}
-          onExit={() => setSafetyDrive(null)}
-        />
+        <Suspense fallback={LazyScreenFallback}>
+          <SafetyDriveScreen
+            initialDriveMode={safetyDrive.mode}
+            initialLocation={safetyDrive.initialLocation}
+            settings={settings}
+            onToggleTts={() => updateSettings({ ttsEnabled: !settings.ttsEnabled })}
+            onChangeThemeMode={(themeMode) => updateSettings({ themeMode })}
+            onSelectDestination={handleSafetySelectDestination}
+            onExit={() => setSafetyDrive(null)}
+          />
+        </Suspense>
       )}
 
       {!safetyDrive && tab === 'search' && (
@@ -301,32 +320,38 @@ export function App() {
       )}
 
       {!safetyDrive && tab === 'log' && (
-        <VoteLogScreen
-          entries={voteLog}
-          onClear={() => setVoteLog(clearVoteLog())}
-        />
+        <Suspense fallback={LazyScreenFallback}>
+          <VoteLogScreen
+            entries={voteLog}
+            onClear={() => setVoteLog(clearVoteLog())}
+          />
+        </Suspense>
       )}
 
       {!safetyDrive && tab === 'settings' && (
-        <SettingsScreen
-          settings={settings}
-          health={health}
-          checkingHealth={checkingHealth}
-          onUpdateSettings={updateSettings}
-          onRefreshHealth={() => void refreshHealth(settings.apiBaseUrl)}
-          onOpenDiagnostics={() => openDiagnosticsFrom('settings')}
-        />
+        <Suspense fallback={LazyScreenFallback}>
+          <SettingsScreen
+            settings={settings}
+            health={health}
+            checkingHealth={checkingHealth}
+            onUpdateSettings={updateSettings}
+            onRefreshHealth={() => void refreshHealth(settings.apiBaseUrl)}
+            onOpenDiagnostics={() => openDiagnosticsFrom('settings')}
+          />
+        </Suspense>
       )}
 
       {!safetyDrive && tab === 'diagnostics' && (
-        <DiagnosticsScreen
-          settings={settings}
-          health={health}
-          capturedLaneObservations={capturedLaneObservations}
-          onUpdateLaneObservations={setCapturedLaneObservations}
-          onRefreshHealth={() => void refreshHealth(settings.apiBaseUrl)}
-          onBack={() => setTab(diagReturnTab)}
-        />
+        <Suspense fallback={LazyScreenFallback}>
+          <DiagnosticsScreen
+            settings={settings}
+            health={health}
+            capturedLaneObservations={capturedLaneObservations}
+            onUpdateLaneObservations={setCapturedLaneObservations}
+            onRefreshHealth={() => void refreshHealth(settings.apiBaseUrl)}
+            onBack={() => setTab(diagReturnTab)}
+          />
+        </Suspense>
       )}
 
       {!hideBottomNav && (

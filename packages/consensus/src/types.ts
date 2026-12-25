@@ -148,6 +148,23 @@ export interface SecondaryTurnHint {
   totalDistanceAheadM: number;
 }
 
+export type HighwayFacilityKind = 'IC' | 'JC' | 'TOLLGATE' | 'REST_AREA';
+
+export interface HighwayFacilityItem {
+  id: string;
+  kind: HighwayFacilityKind;
+  name: string;
+  distanceAheadM: number;
+  etaMin: number;
+  cumulativeDistanceM: number;
+}
+
+export interface HighwayModeState {
+  isHighwayMode: boolean;
+  currentHighwayName: string | null;
+  facilities: HighwayFacilityItem[];
+}
+
 export interface LatLng {
   lat: number;
   lng: number;

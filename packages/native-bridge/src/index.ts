@@ -24,6 +24,9 @@ export interface LiveActivityStatePayload {
   tmapSummary: string;
   naverSummary: string;
   kakaoSummary: string;
+  maneuverCode: string;
+  laneSummary: string;
+  highwayHint: string;
 }
 
 export interface NaviVoteLiveActivityPlugin {
@@ -76,6 +79,51 @@ export interface NaviVoteDevicePowerPlugin {
   addListener(
     eventName: 'powerStateChanged',
     listenerFunc: (snapshot: DevicePowerSnapshot) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
+export interface NaviVoteAudioPromptPlugin {
+  isSupported(): Promise<{
+    supported: boolean;
+    platform: string;
+    supportsDucking: boolean;
+  }>;
+  speak(options: {
+    text: string;
+    lang?: string;
+    rate?: number;
+    duckOthers?: boolean;
+  }): Promise<{ spoken: boolean; ducked: boolean }>;
+  stop(): Promise<{ stopped: boolean }>;
+}
+
+export interface BackgroundLocationUpdateEvent {
+  lat: number;
+  lng: number;
+  accuracy: number;
+  speedMps: number | null;
+  headingDeg: number | null;
+  timestamp: number;
+}
+
+export interface NaviVoteBackgroundLocationPlugin {
+  isSupported(): Promise<{
+    supported: boolean;
+    backgroundCapable: boolean;
+    platform: string;
+  }>;
+  startTracking(options?: {
+    minIntervalMs?: number;
+    distanceFilterM?: number;
+  }): Promise<{
+    started: boolean;
+    backgroundCapable: boolean;
+    reason?: string;
+  }>;
+  stopTracking(): Promise<{ stopped: boolean }>;
+  addListener(
+    eventName: 'locationUpdate',
+    listenerFunc: (event: BackgroundLocationUpdateEvent) => void,
   ): Promise<PluginListenerHandle>;
 }
 
@@ -187,6 +235,64 @@ class NaviVoteDevicePowerWeb implements NaviVoteDevicePowerPlugin {
   }
 }
 
+class NaviVoteAudioPromptWeb implements NaviVoteAudioPromptPlugin {
+  async isSupported(): Promise<{
+    supported: boolean;
+    platform: string;
+    supportsDucking: boolean;
+  }> {
+    return {
+      supported: false,
+      platform: Capacitor.getPlatform(),
+      supportsDucking: false,
+    };
+  }
+
+  async speak(): Promise<{ spoken: boolean; ducked: boolean }> {
+    return { spoken: false, ducked: false };
+  }
+
+  async stop(): Promise<{ stopped: boolean }> {
+    return { stopped: false };
+  }
+}
+
+class NaviVoteBackgroundLocationWeb implements NaviVoteBackgroundLocationPlugin {
+  async isSupported(): Promise<{
+    supported: boolean;
+    backgroundCapable: boolean;
+    platform: string;
+  }> {
+    return {
+      supported: false,
+      backgroundCapable: false,
+      platform: Capacitor.getPlatform(),
+    };
+  }
+
+  async startTracking(): Promise<{
+    started: boolean;
+    backgroundCapable: boolean;
+    reason?: string;
+  }> {
+    return {
+      started: false,
+      backgroundCapable: false,
+      reason: 'WEB_FALLBACK',
+    };
+  }
+
+  async stopTracking(): Promise<{ stopped: boolean }> {
+    return { stopped: false };
+  }
+
+  async addListener(): Promise<PluginListenerHandle> {
+    return {
+      remove: async () => {},
+    };
+  }
+}
+
 export const NaviVoteLiveActivity = registerPlugin<NaviVoteLiveActivityPlugin>(
   'NaviVoteLiveActivity',
   {
@@ -205,6 +311,20 @@ export const NaviVoteDevicePower = registerPlugin<NaviVoteDevicePowerPlugin>(
   'NaviVoteDevicePower',
   {
     web: () => new NaviVoteDevicePowerWeb(),
+  },
+);
+
+export const NaviVoteAudioPrompt = registerPlugin<NaviVoteAudioPromptPlugin>(
+  'NaviVoteAudioPrompt',
+  {
+    web: () => new NaviVoteAudioPromptWeb(),
+  },
+);
+
+export const NaviVoteBackgroundLocation = registerPlugin<NaviVoteBackgroundLocationPlugin>(
+  'NaviVoteBackgroundLocation',
+  {
+    web: () => new NaviVoteBackgroundLocationWeb(),
   },
 );
 
@@ -239,6 +359,8 @@ export function buildLiveActivityState(params: {
   remainingDurationSec: number;
   progressRatio: number;
   nowMs?: number;
+  laneSummary?: string;
+  highwayHint?: string;
 }): LiveActivityStatePayload {
   const { vote, routes, remainingDistanceM, remainingDurationSec, progressRatio } = params;
   const nowMs = params.nowMs ?? Date.now();
@@ -267,6 +389,9 @@ export function buildLiveActivityState(params: {
     ? `다음 ${maneuverToKo(vote.secondaryTurn.maneuver)} ${formatDistCompact(vote.secondaryTurn.totalDistanceAheadM)}`
     : '';
 
+  const laneSummary = (params.laneSummary ?? vote.laneVote?.summaryKo ?? '').trim();
+  const highwayHint = (params.highwayHint ?? '').trim();
+
   return {
     statusLabel,
     primaryManeuver: maneuverToKo(vote.maneuver),
@@ -280,6 +405,9 @@ export function buildLiveActivityState(params: {
     tmapSummary: summarize('tmap'),
     naverSummary: summarize('naver'),
     kakaoSummary: summarize('kakao'),
+    maneuverCode: vote.maneuver,
+    laneSummary,
+    highwayHint,
   };
 }
 

@@ -1,9 +1,12 @@
 import {
+  ALL_PROVIDERS,
   bearingDeg,
   evaluateSafetyAlerts,
+  extractUpcomingHighwayFacilities,
   haversineDistanceM,
   interpolateAlongPolyline,
   NavigationTracker,
+  PROVIDER_LABEL_KO,
   resolveAutoDayNight,
   signedAngleDiffDeg,
   snapPointToPolyline,
@@ -26,16 +29,19 @@ import {
   Fuel,
   ListOrdered,
   Moon,
+  Pin,
   Radio,
   Route,
   SlidersHorizontal,
   Sun,
   SunMoon,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrivalSummaryModal } from '../components/ArrivalSummaryModal';
 import { DeepLinkBar } from '../components/DeepLinkBar';
+import { HighwayModeCard } from '../components/HighwayModeCard';
 import { JunctionZoomCard, shouldShowJunctionZoom } from '../components/JunctionZoomCard';
 import { LaneGuidanceBar } from '../components/LaneGuidanceBar';
 import { MapCanvas } from '../components/MapCanvas';
@@ -53,6 +59,7 @@ import {
   formatDistanceKo,
   formatDurationKo,
   PREFERENCE_LABEL_KO,
+  PROVIDER_COLOR,
 } from '../services/format';
 import {
   endNativeLiveActivity,
@@ -211,9 +218,11 @@ export function DriveHudScreen({
   const [speed, setSpeed] = useState<1 | 2 | 5>(2);
   const [forceTie, setForceTie] = useState(false);
   const [forceOutage, setForceOutage] = useState<ProviderId[]>([]);
+  const [pinnedProvider, setPinnedProvider] = useState<ProviderId | null>(null);
 
   const forceTieRef = useRef(forceTie);
   const forceOutageRef = useRef(forceOutage);
+  const pinnedProviderRef = useRef(pinnedProvider);
   const settingsRef = useRef(settings);
   const vehiclePosRef = useRef(vehiclePos);
   const voteRef = useRef(vote);
@@ -225,6 +234,7 @@ export function DriveHudScreen({
 
   forceTieRef.current = forceTie;
   forceOutageRef.current = forceOutage;
+  pinnedProviderRef.current = pinnedProvider;
   settingsRef.current = settings;
   vehiclePosRef.current = vehiclePos;
   voteRef.current = vote;
@@ -423,9 +433,20 @@ export function DriveHudScreen({
         setVote(nextVote);
         setCooldownMs(0);
 
+        const curPinned = pinnedProviderRef.current;
+        let pinRevertNotice: string | null = null;
+        if (curPinned && !res.routes.some((r) => r.provider === curPinned)) {
+          setPinnedProvider(null);
+          pinRevertNotice = `${PROVIDER_LABEL_KO[curPinned]} 응답 불가로 다수결 모드로 자동 복귀했습니다`;
+        }
+
         if (driveMode === 'sim' && res.routes.length > 0) {
+          const activeProvider =
+            curPinned && res.routes.some((r) => r.provider === curPinned)
+              ? curPinned
+              : nextVote.winningProvider;
           const winRoute =
-            res.routes.find((r) => r.provider === nextVote.winningProvider) ?? res.routes[0];
+            res.routes.find((r) => r.provider === activeProvider) ?? res.routes[0];
           const snap = snapPointToPolyline(
             vehiclePosRef.current,
             winRoute.polyline,
@@ -436,6 +457,7 @@ export function DriveHudScreen({
         }
 
         const triggerLabel =
+          pinRevertNotice ??
           override?.customNotice ??
           (trigger === 'OFF_ROUTE'
             ? '경로 이탈 감지 — 재투표 완료'
@@ -515,8 +537,9 @@ export function DriveHudScreen({
     const id = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       const curRoutes = routesRef.current;
+      const targetProvider = pinnedProviderRef.current ?? voteRef.current.winningProvider;
       const winRoute =
-        curRoutes.find((r) => r.provider === voteRef.current.winningProvider) ?? curRoutes[0];
+        curRoutes.find((r) => r.provider === targetProvider) ?? curRoutes[0];
       if (!winRoute || winRoute.polyline.length < 2) return;
 
       const totalLen =
@@ -663,20 +686,57 @@ export function DriveHudScreen({
     };
   }, [trip.destinationName]);
 
+  const effectiveVote = useMemo<NextTurnVote>(() => {
+    if (!pinnedProvider) return vote;
+    const hasRoute = routes.some((r) => r.provider === pinnedProvider);
+    if (!hasRoute) return vote;
+    const pv = vote.providerVotes.find((v) => v.provider === pinnedProvider);
+    const roadName = pv?.roadName || vote.roadName;
+    const instruction = pv?.instruction || vote.instruction;
+    return {
+      ...vote,
+      winningProvider: pinnedProvider,
+      maneuver: pv?.maneuver ?? vote.maneuver,
+      bucket: pv?.bucket ?? vote.bucket,
+      roadName,
+      instruction,
+      distanceToTurnM: pv?.distanceToTurnM ?? vote.distanceToTurnM,
+      remainingDistanceM: pv?.remainingDistanceM ?? vote.remainingDistanceM,
+      remainingDurationSec: pv?.remainingDurationSec ?? vote.remainingDurationSec,
+      summaryKo: `${PROVIDER_LABEL_KO[pinnedProvider]} 고정 · ${roadName || '진행 방향'}`,
+    };
+  }, [pinnedProvider, routes, vote]);
+
+  const winningRoute = useMemo(
+    () => routes.find((r) => r.provider === effectiveVote.winningProvider) ?? routes[0] ?? null,
+    [routes, effectiveVote.winningProvider],
+  );
+  const totalRouteDistM = Math.max(1, winningRoute?.summary.totalDistanceM ?? 1);
+  const progressRatio = Math.max(
+    0,
+    Math.min(1, 1 - effectiveVote.remainingDistanceM / totalRouteDistM),
+  );
+  const currentDistAlongM = Math.max(0, totalRouteDistM - effectiveVote.remainingDistanceM);
+  const highwayState = useMemo(
+    () => extractUpcomingHighwayFacilities(winningRoute, currentDistAlongM, speedKmh, 3),
+    [winningRoute, currentDistAlongM, speedKmh],
+  );
+  const topHighwayHint =
+    highwayState.isHighwayMode && highwayState.facilities[0]
+      ? `${highwayState.facilities[0].name} ${formatDistanceKo(highwayState.facilities[0].distanceAheadM)}`
+      : '';
+
   useEffect(() => {
     if (!liveActivityStartedRef.current) return;
-    const winRoute = routes.find((r) => r.provider === vote.winningProvider) ?? routes[0];
-    const totalM = Math.max(1, winRoute?.summary.totalDistanceM ?? 1);
-    const ratio = Math.max(0, Math.min(1, 1 - vote.remainingDistanceM / totalM));
-
     void updateNativeLiveActivity({
-      vote,
+      vote: effectiveVote,
       routes,
-      remainingDistanceM: vote.remainingDistanceM,
-      remainingDurationSec: vote.remainingDurationSec,
-      progressRatio: ratio,
+      remainingDistanceM: effectiveVote.remainingDistanceM,
+      remainingDurationSec: effectiveVote.remainingDurationSec,
+      progressRatio,
+      highwayHint: topHighwayHint,
     });
-  }, [routes, vote]);
+  }, [effectiveVote, progressRatio, routes, topHighwayHint]);
 
   const handleToggleTtsWithUnlock = () => {
     unlockSoundEffects();
@@ -732,9 +792,22 @@ export function DriveHudScreen({
     });
   };
 
+  const handlePinProvider = (provider: ProviderId | null) => {
+    if (provider === null || provider === pinnedProvider) {
+      if (pinnedProvider !== null) {
+        setPinnedProvider(null);
+        setHudNotice('공급자 고정 해제 — 3사 다수결로 복귀');
+      }
+      return;
+    }
+    if (!routes.some((r) => r.provider === provider)) return;
+    setPinnedProvider(provider);
+    setHudNotice(`${PROVIDER_LABEL_KO[provider]} 경로로 임시 고정됨 (오류 시 자동 복귀)`);
+  };
+
   // Only treat weak GPS as a tunnel dark-mode trigger when actually moving into/inside a tunnel
   const hasTunnelRoadContext = Boolean(
-    vote.tunnelContext || /(터널|지하차도)/u.test(vote.roadName || ''),
+    effectiveVote.tunnelContext || /(터널|지하차도)/u.test(effectiveVote.roadName || ''),
   );
   const recentlyMovingFast =
     speedKmh >= 15 ||
@@ -749,16 +822,8 @@ export function DriveHudScreen({
         ? 'night'
         : resolveAutoDayNight(vehiclePos.lat, vehiclePos.lng, new Date(nowMs), inTunnel);
 
-  const winningRoute =
-    routes.find((r) => r.provider === vote.winningProvider) ?? routes[0] ?? null;
-  const totalRouteDistM = Math.max(1, winningRoute?.summary.totalDistanceM ?? 1);
-  const progressRatio = Math.max(
-    0,
-    Math.min(1, 1 - vote.remainingDistanceM / totalRouteDistM),
-  );
-
-  const junctionKey = vote.decisionPoint
-    ? `${vote.decisionPoint.lat.toFixed(4)},${vote.decisionPoint.lng.toFixed(4)}:${vote.maneuver}`
+  const junctionKey = effectiveVote.decisionPoint
+    ? `${effectiveVote.decisionPoint.lat.toFixed(4)},${effectiveVote.decisionPoint.lng.toFixed(4)}:${effectiveVote.maneuver}`
     : null;
   // Suppress junction zoom card while stationary (<8 km/h) so parked map view stays wide open
   const isActivelyMoving = speedKmh >= 8 || (driveMode === 'sim' && playing);
@@ -766,7 +831,7 @@ export function DriveHudScreen({
     isActivelyMoving &&
     Boolean(junctionKey) &&
     dismissedJunctionKey !== junctionKey &&
-    shouldShowJunctionZoom(vote.maneuver, vote.distanceToTurnM);
+    shouldShowJunctionZoom(effectiveVote.maneuver, effectiveVote.distanceToTurnM);
 
   // Measure top overlay dynamically so left/right HUD rails never drift or overlap
   useEffect(() => {
@@ -794,8 +859,8 @@ export function DriveHudScreen({
         hideMapBadge
         theme={effectiveTheme}
         routes={routes}
-        winningProvider={vote.winningProvider}
-        decisionPoint={vote.decisionPoint}
+        winningProvider={effectiveVote.winningProvider}
+        decisionPoint={effectiveVote.decisionPoint}
         vehiclePosition={vehiclePos}
         vehicleHeadingDeg={headingDeg}
         origin={trip.origin}
@@ -803,7 +868,7 @@ export function DriveHudScreen({
         waypoints={waypoints}
         safetyAlerts={safetyAlerts}
         speedKmh={speedKmh}
-        distanceToTurnM={vote.distanceToTurnM}
+        distanceToTurnM={effectiveVote.distanceToTurnM}
         trafficColorRoute
         followVehicle={followMode}
         pitchDeg={is3D ? 56 : 0}
@@ -814,10 +879,10 @@ export function DriveHudScreen({
         height="100%"
       />
 
-      {/* Top TurnBanner + VoterBadges + Auto JunctionZoomCard */}
+      {/* Top TurnBanner + VoterBadges + Pinned Banner + Auto JunctionZoomCard */}
       <div className="hud-top-overlay" ref={topOverlayRef}>
         <TurnBanner
-          vote={vote}
+          vote={effectiveVote}
           cooldownRemainingMs={cooldownMs}
           loading={loading}
           ttsEnabled={settings.ttsEnabled}
@@ -828,14 +893,27 @@ export function DriveHudScreen({
             void reQueryConsensus('MANUAL');
           }}
         />
-        <VoterBadges vote={vote} errors={errors} compact />
+        <VoterBadges vote={effectiveVote} errors={errors} compact />
+
+        {pinnedProvider && (
+          <button
+            type="button"
+            className="hud-pin-banner"
+            onClick={() => handlePinProvider(null)}
+            aria-label="공급자 고정 해제하고 다수결로 복귀"
+          >
+            <Pin size={12} />
+            <span>{PROVIDER_LABEL_KO[pinnedProvider]} 고정 중 · 탭해 해제</span>
+            <X size={12} />
+          </button>
+        )}
 
         {showJunctionZoom && junctionKey && (
           <JunctionZoomCard
-            maneuver={vote.maneuver}
-            roadName={vote.roadName}
-            distanceToTurnM={vote.distanceToTurnM}
-            secondaryRoadName={vote.secondaryTurn?.roadName}
+            maneuver={effectiveVote.maneuver}
+            roadName={effectiveVote.roadName}
+            distanceToTurnM={effectiveVote.distanceToTurnM}
+            secondaryRoadName={effectiveVote.secondaryTurn?.roadName}
             onDismiss={() => setDismissedJunctionKey(junctionKey)}
           />
         )}
@@ -875,7 +953,7 @@ export function DriveHudScreen({
         )}
       </div>
 
-      {/* Left floating column: Speedometer + SpeedLimitWidget side-by-side compact */}
+      {/* Left floating column: Speedometer + SpeedLimitWidget + Auto HighwayModeCard */}
       <div
         className="hud-left-column"
         style={{ top: `${topRailOffsetPx}px` }}
@@ -891,6 +969,7 @@ export function DriveHudScreen({
           </div>
           <SpeedLimitWidget evaluation={safetyEval} theme={effectiveTheme} compact />
         </div>
+        <HighwayModeCard highwayState={highwayState} theme={effectiveTheme} />
       </div>
 
       {/* Right floating quick rail (5 compact FABs so zero overlap even with JunctionZoom open) */}
@@ -987,7 +1066,7 @@ export function DriveHudScreen({
           <span>{dongLabel}</span>
         </div>
 
-        {vote.laneVote && <LaneGuidanceBar laneVote={vote.laneVote} theme={effectiveTheme} />}
+        {effectiveVote.laneVote && <LaneGuidanceBar laneVote={effectiveVote.laneVote} theme={effectiveTheme} />}
 
         {driveMode === 'sim' && simOpen && (
           <SimulatorControls
@@ -1017,10 +1096,10 @@ export function DriveHudScreen({
             <div style={{ textAlign: 'right', flex: 1, minWidth: 0 }}>
               <div className="row" style={{ justifyContent: 'flex-end', gap: 5, flexWrap: 'nowrap' }}>
                 <strong className="tabular" style={{ fontSize: 17 }}>
-                  {formatArrivalClockKo(vote.remainingDurationSec, nowMs)}
+                  {formatArrivalClockKo(effectiveVote.remainingDurationSec, nowMs)}
                 </strong>
                 <span className="tabular" style={{ fontSize: 14, fontWeight: 700 }}>
-                  {formatDistanceKo(vote.remainingDistanceM)}
+                  {formatDistanceKo(effectiveVote.remainingDistanceM)}
                 </span>
                 {wakeLocked && (
                   <span className="pill" style={{ fontSize: 9.5, padding: '1px 5px' }}>
@@ -1037,7 +1116,7 @@ export function DriveHudScreen({
                   textOverflow: 'ellipsis',
                 }}
               >
-                {formatDurationKo(vote.remainingDurationSec)} 남음 · {trip.destinationName}
+                {formatDurationKo(effectiveVote.remainingDurationSec)} 남음 · {trip.destinationName}
               </div>
             </div>
             <div className="row" style={{ gap: 4, flexShrink: 0 }}>
@@ -1048,8 +1127,8 @@ export function DriveHudScreen({
                   setPrefsOpen((v) => !v);
                   setExtAppsOpen(false);
                 }}
-                aria-label="경로 옵션 변경"
-                title={`경로 옵션 (${PREFERENCE_LABEL_KO[activePref]})`}
+                aria-label="경로 옵션 및 공급자 고정"
+                title={`경로 옵션 (${PREFERENCE_LABEL_KO[activePref]}) · 공급자 고정`}
               >
                 <Route size={14} />
               </button>
@@ -1086,22 +1165,63 @@ export function DriveHudScreen({
           />
 
           {prefsOpen && (
-            <div className="hud-pref-chips">
-              {PREFERENCES.map((pref) => (
+            <div className="hud-drawer-stack">
+              <div className="hud-pref-chips">
+                {PREFERENCES.map((pref) => (
+                  <button
+                    key={pref}
+                    type="button"
+                    className={`hud-pref-chip ${activePref === pref ? 'active' : ''}`}
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    disabled={loading}
+                    onClick={() => {
+                      handleSwitchMidDrivePref(pref);
+                      setPrefsOpen(false);
+                    }}
+                  >
+                    {PREFERENCE_LABEL_KO[pref]}
+                  </button>
+                ))}
+              </div>
+              <div className="hud-pin-row" role="group" aria-label="공급자 임시 고정">
                 <button
-                  key={pref}
                   type="button"
-                  className={`hud-pref-chip ${activePref === pref ? 'active' : ''}`}
-                  style={{ flex: 1, justifyContent: 'center' }}
-                  disabled={loading}
+                  className={`hud-pin-chip ${pinnedProvider === null ? 'active' : ''}`}
                   onClick={() => {
-                    handleSwitchMidDrivePref(pref);
+                    handlePinProvider(null);
                     setPrefsOpen(false);
                   }}
                 >
-                  {PREFERENCE_LABEL_KO[pref]}
+                  다수결
                 </button>
-              ))}
+                {ALL_PROVIDERS.map((p) => {
+                  const available = routes.some((r) => r.provider === p);
+                  const active = pinnedProvider === p;
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`hud-pin-chip ${active ? 'active' : ''}`}
+                      disabled={!available}
+                      onClick={() => {
+                        handlePinProvider(p);
+                        setPrefsOpen(false);
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 999,
+                          background: active ? '#ffffff' : PROVIDER_COLOR[p],
+                          flexShrink: 0,
+                        }}
+                      />
+                      {PROVIDER_LABEL_KO[p]} 고정
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 

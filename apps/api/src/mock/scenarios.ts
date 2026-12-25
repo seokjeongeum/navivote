@@ -449,6 +449,8 @@ function buildDongtanPangyoRoutes(
       [
         { vertexIdx: 1, maneuver: 'STRAIGHT', roadName: '동탄신리천로', instruction: '동탄신리천로 방면 직진' },
         { vertexIdx: 2, maneuver: 'HIGHWAY_ENTER', roadName: '경부고속도로', instruction: '기흥동탄IC 방면 경부고속도로 진입' },
+        { vertexIdx: 3, maneuver: 'STRAIGHT', roadName: '경부고속도로', instruction: '기흥휴게소 방면 직진' },
+        { vertexIdx: 4, maneuver: 'STRAIGHT', roadName: '경부고속도로', instruction: '서울톨게이트 통과' },
         { vertexIdx: 5, maneuver: 'HIGHWAY_EXIT', roadName: '판교IC', instruction: '판교IC 출구 진출' },
         { vertexIdx: 6, maneuver: 'DESTINATION', roadName: '판교역', instruction: '판교역 신분당선 도착' },
       ],
@@ -461,7 +463,9 @@ function buildDongtanPangyoRoutes(
       preference,
       naverLine,
       [
-        { vertexIdx: 2, maneuver: 'HIGHWAY_ENTER', roadName: '경부고속도로', instruction: '경부고속도로 서울 방면 진입' },
+        { vertexIdx: 2, maneuver: 'HIGHWAY_ENTER', roadName: '경부고속도로', instruction: '기흥동탄IC 방면 경부고속도로 진입' },
+        { vertexIdx: 3, maneuver: 'STRAIGHT', roadName: '경부고속도로', instruction: '기흥휴게소 지나 직진' },
+        { vertexIdx: 4, maneuver: 'STRAIGHT', roadName: '경부고속도로', instruction: '서울톨게이트 통과' },
         { vertexIdx: 5, maneuver: 'HIGHWAY_EXIT', roadName: '판교IC', instruction: '판교IC 오른쪽 출구' },
         { vertexIdx: 6, maneuver: 'DESTINATION', roadName: '판교역', instruction: '판교역 도착' },
       ],
@@ -475,6 +479,7 @@ function buildDongtanPangyoRoutes(
       kakaoLine,
       [
         { vertexIdx: 2, maneuver: 'LEFT', roadName: '용인서울고속도로', instruction: '용인서울고속도로 방면 좌회전' },
+        { vertexIdx: 4, maneuver: 'STRAIGHT', roadName: '용인서울고속도로', instruction: '서수지톨게이트 통과' },
         { vertexIdx: 5, maneuver: 'HIGHWAY_EXIT', roadName: '서판교IC', instruction: '서판교IC 출구 진출' },
         { vertexIdx: 6, maneuver: 'DESTINATION', roadName: '판교역', instruction: '판교역 도착' },
       ],

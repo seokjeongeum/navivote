@@ -17,6 +17,9 @@ public struct NaviVoteActivityAttributes: ActivityAttributes {
         public var tmapSummary: String
         public var naverSummary: String
         public var kakaoSummary: String
+        public var maneuverCode: String
+        public var laneSummary: String
+        public var highwayHint: String
 
         public init(
             statusLabel: String,
@@ -30,7 +33,10 @@ public struct NaviVoteActivityAttributes: ActivityAttributes {
             progressRatio: Double,
             tmapSummary: String,
             naverSummary: String,
-            kakaoSummary: String
+            kakaoSummary: String,
+            maneuverCode: String = "STRAIGHT",
+            laneSummary: String = "",
+            highwayHint: String = ""
         ) {
             self.statusLabel = statusLabel
             self.primaryManeuver = primaryManeuver
@@ -44,6 +50,9 @@ public struct NaviVoteActivityAttributes: ActivityAttributes {
             self.tmapSummary = tmapSummary
             self.naverSummary = naverSummary
             self.kakaoSummary = kakaoSummary
+            self.maneuverCode = maneuverCode
+            self.laneSummary = laneSummary
+            self.highwayHint = highwayHint
         }
     }
 

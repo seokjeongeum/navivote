@@ -1,11 +1,33 @@
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import { maneuverToKo, PROVIDER_LABEL_KO, type NextTurnVote } from '@navivote/consensus';
+import { NaviVoteAudioPrompt } from '@navivote/native-bridge';
 import { isNativeRuntime } from './platform';
 import { playTurnChime } from './soundEffects';
 
 const THRESHOLDS_M = [500, 200, 60] as const;
 
 let speechUnlocked = false;
+
+async function speakNativeWithDucking(text: string, volume = 1.0): Promise<void> {
+  try {
+    const res = await NaviVoteAudioPrompt.speak({
+      text,
+      lang: 'ko-KR',
+      rate: 1.05,
+      duckOthers: true,
+    });
+    if (res.spoken) return;
+  } catch {
+    // Fall back to @capacitor-community/text-to-speech below
+  }
+  await TextToSpeech.speak({
+    text,
+    lang: 'ko-KR',
+    rate: 1.05,
+    volume,
+    category: 'playback',
+  }).catch(() => {});
+}
 
 export function isSpeechSupported(): boolean {
   if (isNativeRuntime()) return true;
@@ -30,7 +52,7 @@ export function getKoVoices(): SpeechSynthesisVoice[] {
 /**
  * Must be invoked directly inside a user tap/click handler on iOS Safari so
  * subsequent timer/GPS-triggered speechSynthesis.speak() calls are allowed.
- * On Capacitor native iOS/Android, invokes native TextToSpeech immediately.
+ * On Capacitor native iOS/Android, invokes NaviVoteAudioPrompt (AVAudioSession duckOthers / Android AudioFocus ducking).
  */
 export function unlockSpeechKo(): {
   unlocked: boolean;
@@ -39,17 +61,11 @@ export function unlockSpeechKo(): {
 } {
   if (isNativeRuntime()) {
     speechUnlocked = true;
-    void TextToSpeech.speak({
-      text: '음성 안내가 준비되었습니다.',
-      lang: 'ko-KR',
-      rate: 1.05,
-      volume: 0.9,
-      category: 'playback',
-    }).catch(() => {});
+    void speakNativeWithDucking('음성 안내가 준비되었습니다.', 0.9);
     return {
       unlocked: true,
       voiceCount: 1,
-      message: '네이티브 TTS(ko-KR · playback 오디오 세션) 준비 완료',
+      message: '네이티브 TTS(ko-KR · 음악 오디오 덕킹) 준비 완료',
     };
   }
 
@@ -89,13 +105,7 @@ export function unlockSpeechKo(): {
 
 export function speakKo(text: string): void {
   if (isNativeRuntime()) {
-    void TextToSpeech.speak({
-      text,
-      lang: 'ko-KR',
-      rate: 1.05,
-      volume: 1.0,
-      category: 'playback',
-    }).catch(() => {});
+    void speakNativeWithDucking(text, 1.0);
     speechUnlocked = true;
     return;
   }
@@ -117,6 +127,7 @@ export function speakKo(text: string): void {
 
 export function stopSpeech(): void {
   if (isNativeRuntime()) {
+    void NaviVoteAudioPrompt.stop().catch(() => {});
     void TextToSpeech.stop().catch(() => {});
     return;
   }

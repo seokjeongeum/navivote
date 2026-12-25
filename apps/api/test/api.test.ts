@@ -360,4 +360,60 @@ describe('NaviVote Fastify API proxy', () => {
     assert.ok(body.alerts.some((a: { type: string }) => a.type === 'CAMERA_SIGNAL_SPEED'));
     assert.equal(body.osmMaxSpeedKmh, 30);
   });
+
+  it('sets security headers and enforces sliding-window rate limits with 429 + Retry-After while exempting /health', async () => {
+    const limitedApp = await buildApp(
+      loadConfig({
+        RATE_LIMIT_ENABLED: 'true',
+        RATE_LIMIT_CONSENSUS_PER_MIN: '2',
+        RATE_LIMIT_API_PER_MIN: '3',
+      }),
+    );
+    try {
+      const sc = MOCK_SCENARIOS[0];
+      const r1 = await limitedApp.inject({
+        method: 'POST',
+        url: '/api/routes/consensus',
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+        payload: { origin: sc.origin, destination: sc.destination, mode: 'mock', scenarioId: sc.id },
+      });
+      assert.equal(r1.statusCode, 200);
+      assert.equal(r1.headers['x-content-type-options'], 'nosniff');
+      assert.equal(r1.headers['x-frame-options'], 'DENY');
+      assert.equal(r1.headers['referrer-policy'], 'no-referrer');
+      assert.ok(String(r1.headers['permissions-policy']).includes('camera=()'));
+      assert.equal(r1.headers['x-ratelimit-limit'], '2');
+      assert.equal(r1.headers['x-ratelimit-remaining'], '1');
+
+      const r2 = await limitedApp.inject({
+        method: 'POST',
+        url: '/api/routes/consensus',
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+        payload: { origin: sc.origin, destination: sc.destination, mode: 'mock', scenarioId: sc.id },
+      });
+      assert.equal(r2.statusCode, 200);
+      assert.equal(r2.headers['x-ratelimit-remaining'], '0');
+
+      const r3 = await limitedApp.inject({
+        method: 'POST',
+        url: '/api/routes/consensus',
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+        payload: { origin: sc.origin, destination: sc.destination, mode: 'mock', scenarioId: sc.id },
+      });
+      assert.equal(r3.statusCode, 429);
+      assert.ok(Number(r3.headers['retry-after']) >= 1);
+      assert.ok(r3.json().retryAfterSec >= 1);
+
+      // /health stays exempt even when same IP is rate-limited
+      const healthRes = await limitedApp.inject({
+        method: 'GET',
+        url: '/health',
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+      });
+      assert.equal(healthRes.statusCode, 200);
+      assert.equal(healthRes.headers['x-content-type-options'], 'nosniff');
+    } finally {
+      await limitedApp.close();
+    }
+  });
 });

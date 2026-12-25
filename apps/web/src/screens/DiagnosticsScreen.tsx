@@ -1262,6 +1262,14 @@ export function DiagnosticsScreen({
             </div>
           )}
         </div>
+
+        <a
+          href="/ios"
+          className="btn btn-sm"
+          style={{ textDecoration: 'none', justifyContent: 'center' }}
+        >
+          <Download size={13} /> iOS 앱 설치 허브 열기 (/ios · .ipa &amp; Sideloadly)
+        </a>
       </div>
     </div>
   );

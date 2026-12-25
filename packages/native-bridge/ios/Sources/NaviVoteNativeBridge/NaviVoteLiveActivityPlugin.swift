@@ -127,7 +127,10 @@ public class NaviVoteLiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
             progressRatio: (dict["progressRatio"] as? NSNumber)?.doubleValue ?? 0.0,
             tmapSummary: dict["tmapSummary"] as? String ?? "-",
             naverSummary: dict["naverSummary"] as? String ?? "-",
-            kakaoSummary: dict["kakaoSummary"] as? String ?? "-"
+            kakaoSummary: dict["kakaoSummary"] as? String ?? "-",
+            maneuverCode: dict["maneuverCode"] as? String ?? "STRAIGHT",
+            laneSummary: dict["laneSummary"] as? String ?? "",
+            highwayHint: dict["highwayHint"] as? String ?? ""
         )
     }
     #endif

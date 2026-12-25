@@ -14,6 +14,9 @@ export interface AppConfig {
   naverDailyLimit: number;
   kakaoDailyLimit: number;
   routeCacheTtlMs: number;
+  rateLimitEnabled: boolean;
+  rateLimitConsensusPerMin: number;
+  rateLimitApiPerMin: number;
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number, allowZero = false): number {
@@ -29,6 +32,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const corsOrigin = rawCors
     ? rawCors.split(',').map((s) => s.trim()).filter(Boolean)
     : true;
+  const rawRateLimitEnabled = (env.RATE_LIMIT_ENABLED ?? '').trim().toLowerCase();
+  const rateLimitEnabled = rawRateLimitEnabled !== 'false' && rawRateLimitEnabled !== '0';
 
   return {
     port: parsePositiveInt(env.PORT, 8787),
@@ -44,5 +49,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     naverDailyLimit: parsePositiveInt(env.NAVER_DAILY_LIMIT, 5_000),
     kakaoDailyLimit: parsePositiveInt(env.KAKAO_DAILY_LIMIT, 5_000),
     routeCacheTtlMs: parsePositiveInt(env.ROUTE_CACHE_TTL_MS, 20_000, true),
+    rateLimitEnabled,
+    rateLimitConsensusPerMin: parsePositiveInt(env.RATE_LIMIT_CONSENSUS_PER_MIN, 90),
+    rateLimitApiPerMin: parsePositiveInt(env.RATE_LIMIT_API_PER_MIN, 180),
   };
 }

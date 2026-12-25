@@ -4,6 +4,8 @@ import type { NextTurnVote } from '@navivote/consensus';
 import {
   buildLiveActivityState,
   computeBatteryDrainRatePerHour,
+  NaviVoteAudioPrompt,
+  NaviVoteBackgroundLocation,
   NaviVoteDevicePower,
   NaviVoteLaneCapture,
   NaviVoteLiveActivity,
@@ -29,6 +31,9 @@ test('Web fallbacks return safe non-throwing defaults', async () => {
       tmapSummary: '좌회전 230m',
       naverSummary: '좌회전 230m',
       kakaoSummary: '좌회전 230m',
+      maneuverCode: 'LEFT',
+      laneSummary: '2~3차로 권장',
+      highwayHint: '서울톨게이트 1.8km',
     },
   });
   assert.equal(started.started, false);
@@ -40,9 +45,27 @@ test('Web fallbacks return safe non-throwing defaults', async () => {
 
   const latest = await NaviVoteLaneCapture.readLatestIosObservation();
   assert.equal(latest.payloadJson, null);
+
+  const audioSupport = await NaviVoteAudioPrompt.isSupported();
+  assert.equal(audioSupport.supported, false);
+  assert.equal(audioSupport.supportsDucking, false);
+  const spoke = await NaviVoteAudioPrompt.speak({ text: '전방 좌회전입니다.' });
+  assert.equal(spoke.spoken, false);
+  const stoppedAudio = await NaviVoteAudioPrompt.stop();
+  assert.equal(stoppedAudio.stopped, false);
+
+  const bgSupport = await NaviVoteBackgroundLocation.isSupported();
+  assert.equal(bgSupport.supported, false);
+  assert.equal(bgSupport.backgroundCapable, false);
+  const bgStarted = await NaviVoteBackgroundLocation.startTracking({ minIntervalMs: 1000 });
+  assert.equal(bgStarted.started, false);
+  const bgHandle = await NaviVoteBackgroundLocation.addListener('locationUpdate', () => {});
+  await bgHandle.remove();
+  const bgStopped = await NaviVoteBackgroundLocation.stopTracking();
+  assert.equal(bgStopped.stopped, false);
 });
 
-test('buildLiveActivityState formats primary, secondary, and 3-provider summaries', () => {
+test('buildLiveActivityState formats primary, secondary, maneuverCode, laneSummary, highwayHint, and 3-provider summaries', () => {
   const vote: NextTurnVote = {
     status: 'MAJORITY',
     tieBreakReason: 'NONE',
@@ -113,7 +136,13 @@ test('buildLiveActivityState formats primary, secondary, and 3-provider summarie
       distanceAfterPrimaryM: 259,
       totalDistanceAheadM: 490,
     },
-    laneVote: null,
+    laneVote: {
+      status: 'MAJORITY',
+      participatingProviders: ['tmap', 'kakao'],
+      offlineProviders: ['naver'],
+      lanes: [],
+      summaryKo: '2·3차로 권장',
+    },
     summaryKo: '2/3 다수결 · 양재대로 좌회전',
   };
 
@@ -124,10 +153,14 @@ test('buildLiveActivityState formats primary, secondary, and 3-provider summarie
     remainingDurationSec: 1680,
     progressRatio: 0.62,
     nowMs: new Date(2026, 11, 19, 11, 5, 0).getTime(),
+    highwayHint: '서울톨게이트 2.1km',
   });
 
   assert.equal(state.statusLabel, '2/3 다수결');
   assert.equal(state.primaryManeuver, '좌회전');
+  assert.equal(state.maneuverCode, 'LEFT');
+  assert.equal(state.laneSummary, '2·3차로 권장');
+  assert.equal(state.highwayHint, '서울톨게이트 2.1km');
   assert.equal(state.primaryDistanceText, '231m');
   assert.equal(state.secondaryHint, '다음 우회전 490m');
   assert.equal(state.arrivalClockKo, '오전 11:33');

@@ -32,13 +32,39 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
-        navigateFallbackDenylist: [/^\/api\//, /^\/health$/],
+        navigateFallbackDenylist: [/^\/api\//, /^\/health$/, /^\/ios(?:\/|$)/],
         skipWaiting: true,
         clientsClaim: true,
         cleanupOutdatedCaches: true,
       },
     }),
   ],
+  build: {
+    chunkSizeWarningLimit: 1100,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'maplibre-vendor',
+              test: /node_modules[\\/]maplibre-gl/,
+              priority: 20,
+            },
+            {
+              name: 'react-vendor',
+              test: /node_modules[\\/](react|react-dom|scheduler)/,
+              priority: 15,
+            },
+            {
+              name: 'icons-vendor',
+              test: /node_modules[\\/]lucide-react/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,

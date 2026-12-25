@@ -158,6 +158,7 @@ NaviVote는 **3D 벡터 지도·한국어 라벨·슬림 HUD의 시각 품질을
 ## 7. Mac 없이 무료 개인 Apple ID로 iPhone 네이티브 앱 설치하기 (SideStore / Sideloadly)
 
 `main` 브랜치에 푸시할 때마다 GitHub Actions(`macos-latest`)가 실기기 `arm64` 무서명 `.ipa` 2종과 **SideStore / AltStore 소스 JSON**을 빌드해 **`ios-latest` GitHub Release**에 자동 게시합니다.
+Windows PC나 iPhone Safari에서 **`https://navivote.vercel.app/ios`** 에 접속하면 최신 `.ipa` 2종 직링크, SideStore 1탭 추가 버튼, 그리고 Windows Sideloadly Local Anisette 4단계 가이드를 한눈에 바로 사용할 수 있습니다.
 
 ### 변형 2종 비교 (무료 Apple ID 3 App ID 제한 대응)
 | 파일 / 소스 항목 | App ID 사용량 | 포함 기능 | 추천 상황 |
@@ -189,4 +190,27 @@ NaviVote는 **3D 벡터 지도·한국어 라벨·슬림 HUD의 시각 품질을
 4. **즉시 동작 확인**: 앱 내 `설정 → 실기기 진단 열기 → 8. iPhone 배터리 & 에너지 프로파일러`에서:
    - 상단 배지에 실제 **`배터리: XX% (방전중/충전중)`**, **`저전력: OFF/ON (OS)`**, **`발열: 정상`** 이 표시되는지 확인합니다.
    - **`iOS 잠금화면 Live Activity 테스트 → 시작`** 버튼을 눌러 잠금화면과 다이나믹 아일랜드에 3사 다수결 안내 카드가 뜨는지 바로 테스트합니다.
+
+### 트러블슈팅: `GrandSlam Auth error -29004 (possible environment mismatch)`
+Windows에서 `iloader` / `isideload` / SideStore로 최초 로그인할 때 아래와 같은 오류가 뜨는 경우, **내 Apple ID나 `.ipa` 파일 문제가 아니라 공용 원격 Anisette 서버(`mac-ani.jkcoxson.com` 등)와 Apple 인증 서버(GrandSlam) 간 환경 헤더 불일치**가 원인입니다.
+
+```text
+GrandSlam error during initial login request
+Auth error -29004: This action could not be completed due to possible environment mismatch.
+```
+
+아래 순서대로 해결하세요:
+1. **`iloader` 내 원격 Anisette 서버 교체 및 초기화 (가장 빠름)**
+   - `iloader` → 우측 상단 **Settings(⚙)** → **Reset Anisette State** 클릭
+   - **Anisette Server**를 기본 서버 대신 **`SideStore (New)`** 또는 **`SideStore (Alternative)`**로 변경 후 다시 로그인합니다.
+   - iPhone과 PC 시간 자동 동기화(Windows `설정 → 시간 및 언어 → 지금 동기화`) 및 VPN 해제 상태도 함께 확인합니다.
+2. **Windows Sideloadly + Local Anisette 사용 (공용 서버 장애 우회, 추천)**
+   - Microsoft Store 버전이 아닌 **Apple 공식 설치 파일(non-Store)** 로 [iTunes 64-bit](https://www.apple.com/itunes/download/win64)와 [iCloud for Windows](https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe)를 설치합니다(실행·로그인은 불필요).
+   - [Sideloadly](https://sideloadly.io/) → **Advanced Options** → Anisette 옵션을 **`Local Anisette`**로 선택하고 `navivote-ios-unsigned-liveactivity.ipa`를 바로 USB/Wi-Fi로 서명·설치합니다.
+3. **자체 Docker Anisette V3 서버 실행 (SideStore 장기 안정화)**
+   - PC에 Docker Desktop이 있다면 아래 명령으로 로컬 Anisette 서버를 띄우고 `iloader` / SideStore의 Custom Anisette URL에 `http://<PC-로컬IP>:6969`를 지정할 수 있습니다:
+     ```bash
+     docker run -d --restart always --name anisette-v3 -p 6969:6969 -v anisette-v3_data:/home/Alcoholic/.config/anisette-v3 dadoum/anisette-v3-server
+     ```
+
 

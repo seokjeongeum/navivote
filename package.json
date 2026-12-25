@@ -19,5 +19,10 @@
     "cap:prepare:ios": "npm --workspace=apps/web run cap:prepare:ios",
     "cap:sync": "npm --workspace=apps/web run cap:sync",
     "verify:live": "npm --workspace=apps/api run verify:live"
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "^15.0.12"
+    }
   }
 }

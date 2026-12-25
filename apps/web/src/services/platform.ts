@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import {
   buildLiveActivityState,
+  NaviVoteBackgroundLocation,
   NaviVoteDevicePower,
   NaviVoteLaneCapture,
   NaviVoteLiveActivity,
@@ -108,7 +109,8 @@ export async function getCurrentPlatformPosition(timeoutMs = 8000): Promise<Plat
 
 /**
  * Unified high-accuracy GPS watcher:
- * - Native iOS / Android: @capacitor/geolocation (requests runtime permission + native watchPosition)
+ * - Native iOS: NaviVoteBackgroundLocation (CoreLocation automotiveNavigation + guarded background updates)
+ * - Native Android (or fallback): @capacitor/geolocation
  * - Web PWA: navigator.geolocation.watchPosition
  */
 export function watchPlatformPosition(
@@ -119,8 +121,53 @@ export function watchPlatformPosition(
 
   if (isNativeRuntime()) {
     let capWatchId: string | null = null;
+    let bgRemoveListener: (() => Promise<void>) | null = null;
+    let usingBgPlugin = false;
+
     void (async () => {
       try {
+        const bgSupport = await NaviVoteBackgroundLocation.isSupported().catch(() => ({
+          supported: false,
+          backgroundCapable: false,
+          platform: getRuntimePlatform(),
+        }));
+        if (!disposed && bgSupport.supported) {
+          const handle = await NaviVoteBackgroundLocation.addListener('locationUpdate', (evt) => {
+            if (disposed || !evt) return;
+            onFix({
+              latitude: evt.lat,
+              longitude: evt.lng,
+              accuracy: evt.accuracy,
+              speedMs: typeof evt.speedMps === 'number' && Number.isFinite(evt.speedMps) ? evt.speedMps : null,
+              headingDeg:
+                typeof evt.headingDeg === 'number' && Number.isFinite(evt.headingDeg)
+                  ? evt.headingDeg
+                  : null,
+              timestamp: evt.timestamp || Date.now(),
+            });
+          });
+          if (disposed) {
+            await handle.remove();
+            return;
+          }
+          bgRemoveListener = () => handle.remove();
+          const started = await NaviVoteBackgroundLocation.startTracking({
+            minIntervalMs: 1000,
+            distanceFilterM: 3,
+          });
+          if (disposed) {
+            void handle.remove().catch(() => {});
+            void NaviVoteBackgroundLocation.stopTracking().catch(() => {});
+            return;
+          }
+          if (started.started) {
+            usingBgPlugin = true;
+            return;
+          }
+          await handle.remove().catch(() => {});
+          bgRemoveListener = null;
+        }
+
         await Geolocation.requestPermissions({ permissions: ['location'] }).catch(() => {});
         if (disposed) return;
         const id = await Geolocation.watchPosition(
@@ -172,6 +219,15 @@ export function watchPlatformPosition(
     return {
       stop: () => {
         disposed = true;
+        if (bgRemoveListener) {
+          const rm = bgRemoveListener;
+          bgRemoveListener = null;
+          void rm().catch(() => {});
+        }
+        if (usingBgPlugin) {
+          usingBgPlugin = false;
+          void NaviVoteBackgroundLocation.stopTracking().catch(() => {});
+        }
         if (capWatchId !== null) {
           const id = capWatchId;
           capWatchId = null;
@@ -266,8 +322,10 @@ export function shouldSendLiveActivityUpdate(
   if (
     prev.statusLabel !== next.statusLabel ||
     prev.primaryManeuver !== next.primaryManeuver ||
+    prev.maneuverCode !== next.maneuverCode ||
     prev.primaryRoadName !== next.primaryRoadName ||
-    prev.remainingMinutesText !== next.remainingMinutesText
+    prev.remainingMinutesText !== next.remainingMinutesText ||
+    prev.highwayHint !== next.highwayHint
   ) {
     return true;
   }
@@ -281,6 +339,8 @@ export async function startNativeLiveActivity(params: {
   remainingDistanceM: number;
   remainingDurationSec: number;
   progressRatio: number;
+  laneSummary?: string;
+  highwayHint?: string;
 }): Promise<{ started: boolean; activityId: string | null }> {
   if (!isNativeRuntime()) return { started: false, activityId: null };
   try {
@@ -306,6 +366,8 @@ export async function updateNativeLiveActivity(params: {
   remainingDistanceM: number;
   remainingDurationSec: number;
   progressRatio: number;
+  laneSummary?: string;
+  highwayHint?: string;
 }): Promise<boolean> {
   if (!isNativeRuntime()) return false;
   try {
@@ -429,6 +491,9 @@ export async function runLiveActivitySmokeTest(
             tmapSummary: '좌회전 440m',
             naverSummary: '좌회전 445m',
             kakaoSummary: '좌회전 438m',
+            maneuverCode: 'LEFT',
+            laneSummary: '2~4차로 권장',
+            highwayHint: '서울톨게이트 2.4km',
           }
         : {
             statusLabel: '2/3 다수결',
@@ -443,6 +508,9 @@ export async function runLiveActivitySmokeTest(
             tmapSummary: '우회전 180m',
             naverSummary: '직진 320m',
             kakaoSummary: '우회전 185m',
+            maneuverCode: 'RIGHT',
+            laneSummary: '우측 2차로 권장',
+            highwayHint: '판교IC 1.1km',
           };
 
     if (action === 'start') {

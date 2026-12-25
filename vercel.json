@@ -18,6 +18,14 @@
       "destination": "/api/index"
     },
     {
+      "source": "/ios",
+      "destination": "/ios/index.html"
+    },
+    {
+      "source": "/ios/",
+      "destination": "/ios/index.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

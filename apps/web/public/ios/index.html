@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#090e1a" />
+    <title>NaviVote iOS 앱 설치 · Windows Sideloadly 가이드</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <style>
+      :root {
+        --bg: #090e1a;
+        --card: #11192e;
+        --card-alt: #0d1426;
+        --border: rgba(148, 163, 184, 0.22);
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --blue: #2563eb;
+        --sky: #38bdf8;
+        --green: #10b981;
+        --amber: #f59e0b;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        max-width: 520px;
+        margin: 0 auto;
+        padding: calc(18px + env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom));
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .top-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .back-link {
+        color: var(--sky);
+        text-decoration: none;
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .version-pill {
+        font-size: 11px;
+        font-weight: 800;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16);
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        color: #bae6fd;
+        font-variant-numeric: tabular-nums;
+      }
+      .hero {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 18px 16px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .hero img {
+        width: 56px;
+        height: 56px;
+        border-radius: 14px;
+        flex-shrink: 0;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+      .hero h1 {
+        margin: 0;
+        font-size: 19px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .hero p {
+        margin: 4px 0 0;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 15px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .section-title {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 800;
+        color: #cbd5e1;
+        letter-spacing: -0.01em;
+      }
+      .ipa-btn {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        text-decoration: none;
+        padding: 13px 14px;
+        border-radius: 13px;
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        background: linear-gradient(135deg, #1d4ed8, #2563eb);
+        color: #ffffff;
+        transition: transform 0.12s ease;
+      }
+      .ipa-btn:active { transform: scale(0.99); }
+      .ipa-btn.secondary {
+        background: var(--card-alt);
+        border-color: var(--border);
+        color: var(--text);
+      }
+      .ipa-main {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+      .ipa-title {
+        font-size: 14.5px;
+        font-weight: 800;
+      }
+      .ipa-sub {
+        font-size: 11.5px;
+        color: rgba(255, 255, 255, 0.84);
+      }
+      .ipa-btn.secondary .ipa-sub { color: var(--muted); }
+      .ipa-badge {
+        flex-shrink: 0;
+        font-size: 11px;
+        font-weight: 800;
+        padding: 4px 8px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.28);
+        font-variant-numeric: tabular-nums;
+      }
+      .sidestore-row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .mini-btn {
+        flex: 1;
+        min-width: 140px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 9px 11px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--card-alt);
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 700;
+        text-decoration: none;
+        cursor: pointer;
+      }
+      .mini-btn:hover { border-color: var(--sky); }
+      .steps {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .step {
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+        background: var(--card-alt);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 10px 11px;
+      }
+      .step-num {
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: rgba(37, 99, 235, 0.28);
+        border: 1px solid rgba(96, 165, 250, 0.5);
+        color: #93c5fd;
+        font-size: 12px;
+        font-weight: 900;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        margin-top: 1px;
+      }
+      .step-body {
+        font-size: 12.5px;
+        color: #cbd5e1;
+      }
+      .step-body strong { color: #ffffff; }
+      .step-body a {
+        color: var(--sky);
+        font-weight: 700;
+      }
+      .note {
+        font-size: 11.5px;
+        color: var(--muted);
+        background: rgba(245, 158, 11, 0.1);
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        color: #fde68a;
+        border-radius: 10px;
+        padding: 9px 11px;
+      }
+      .footer {
+        text-align: center;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .footer a { color: var(--sky); text-decoration: none; font-weight: 700; }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <div class="top-bar">
+        <a class="back-link" href="/">← NaviVote 웹앱으로 이동</a>
+        <span id="releaseBadge" class="version-pill">ios-latest · 무료 $0</span>
+      </div>
+
+      <section class="hero">
+        <img src="/ios-app-icon-1024.png" alt="NaviVote 앱 아이콘" width="56" height="56" />
+        <div>
+          <h1>NaviVote iOS 설치 허브</h1>
+          <p>무료 개인 Apple ID($0)용 무서명 .ipa 다운로드 및 Windows Sideloadly Local Anisette 설치 안내</p>
+        </div>
+      </section>
+
+      <section class="card" aria-label="iOS IPA 다운로드">
+        <h2 class="section-title">1. 최신 iOS .ipa 다운로드</h2>
+        <a
+          id="ipaLiveLink"
+          class="ipa-btn"
+          href="https://github.com/seokjeongeum/navivote/releases/download/ios-latest/navivote-ios-unsigned-liveactivity.ipa"
+        >
+          <span class="ipa-main">
+            <span class="ipa-title">NaviVote (Live Activity 포함 · 추천)</span>
+            <span class="ipa-sub">잠금화면·다이나믹 아일랜드 + 오디오 덕킹 + 백그라운드 GPS · 2 App IDs</span>
+          </span>
+          <span id="ipaLiveSize" class="ipa-badge">.ipa 받기</span>
+        </a>
+
+        <a
+          id="ipaCoreLink"
+          class="ipa-btn secondary"
+          href="https://github.com/seokjeongeum/navivote/releases/download/ios-latest/navivote-ios-unsigned-core.ipa"
+        >
+          <span class="ipa-main">
+            <span class="ipa-title">NaviVote Core (단독 · 1 App ID)</span>
+            <span class="ipa-sub">무료 Apple ID 슬롯이 1개만 남았을 때 (Live Activity 제외)</span>
+          </span>
+          <span id="ipaCoreSize" class="ipa-badge">.ipa 받기</span>
+        </a>
+
+        <div class="sidestore-row">
+          <a
+            class="mini-btn"
+            href="sidestore://source?url=https%3A%2F%2Fgithub.com%2Fseokjeongeum%2Fnavivote%2Freleases%2Fdownload%2Fios-latest%2Fsidestore-source.json"
+          >
+            SideStore 1탭 소스 추가
+          </a>
+          <button id="copySourceBtn" type="button" class="mini-btn">
+            SideStore 소스 URL 복사
+          </button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Windows Sideloadly Local Anisette 설치 가이드">
+        <h2 class="section-title">2. Windows Sideloadly (Local Anisette) 4단계 설치</h2>
+        <div class="note">
+          무료 Apple ID는 Apple 정책상 Safari 원탭(OTA) 설치가 차단됩니다. Windows PC에서 <strong>Sideloadly Local Anisette</strong>를 쓰면 공용 서버 오류(<code>Auth error -29004</code>) 없이 바로 설치됩니다.
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="step-num">1</span>
+            <div class="step-body">
+              <strong>Apple 공식 설치 파일(비-Microsoft Store) 설치</strong><br />
+              <a href="https://www.apple.com/itunes/download/win64" target="_blank" rel="noopener">iTunes 64-bit</a>와
+              <a href="https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe" target="_blank" rel="noopener">iCloud for Windows</a>를 설치합니다(실행·로그인 불필요).
+            </div>
+          </li>
+          <li class="step">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <strong>Sideloadly에서 Local Anisette 선택</strong><br />
+              <a href="https://sideloadly.io/" target="_blank" rel="noopener">Sideloadly</a> 실행 → iPhone USB 연결 →
+              <strong>Advanced Options → Anisette</strong>를 <strong>Local Anisette</strong>로 설정합니다.
+            </div>
+          </li>
+          <li class="step">
+            <span class="step-num">3</span>
+            <div class="step-body">
+              <strong>.ipa 드래그 &amp; 무료 Apple ID로 설치</strong><br />
+              위에서 받은 <code>navivote-ios-unsigned-liveactivity.ipa</code>를 Sideloadly에 끌어다 놓고 본인 Apple ID로 서명·설치합니다.
+            </div>
+          </li>
+          <li class="step">
+            <span class="step-num">4</span>
+            <div class="step-body">
+              <strong>iPhone 최초 1회 권한 허용</strong><br />
+              <strong>설정 → 개인정보 보호 및 보안 → 개발자 모드 켬</strong> →
+              <strong>일반 → VPN 및 기기 관리 → 신뢰</strong> → 앱 실행 후 위치 권한을 <strong>항상</strong>으로 설정하면 완료입니다.
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <div class="footer">
+        <a href="https://github.com/seokjeongeum/navivote/releases/tag/ios-latest" target="_blank" rel="noopener">GitHub Releases (ios-latest)</a>
+        ·
+        <a href="/">NaviVote 웹앱 열기</a>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        var sourceUrl =
+          'https://github.com/seokjeongeum/navivote/releases/download/ios-latest/sidestore-source.json';
+        var copyBtn = document.getElementById('copySourceBtn');
+        if (copyBtn) {
+          copyBtn.addEventListener('click', function () {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(sourceUrl).then(function () {
+                copyBtn.textContent = '소스 URL 복사 완료!';
+                setTimeout(function () {
+                  copyBtn.textContent = 'SideStore 소스 URL 복사';
+                }, 2200);
+              }).catch(function () {
+                window.prompt('SideStore 소스 URL을 복사하세요:', sourceUrl);
+              });
+            } else {
+              window.prompt('SideStore 소스 URL을 복사하세요:', sourceUrl);
+            }
+          });
+        }
+
+        function formatMb(bytes) {
+          if (!bytes || bytes <= 0) return '.ipa 받기';
+          return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+        }
+
+        fetch('https://api.github.com/repos/seokjeongeum/navivote/releases/tags/ios-latest')
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (rel) {
+            if (!rel) return;
+            var badge = document.getElementById('releaseBadge');
+            var m = (rel.name || '').match(/v\d+\.\d+\.\d+/);
+            var ver = m ? m[0] : 'ios-latest';
+            if (badge) badge.textContent = ver + ' · 무료 $0';
+            var assets = Array.isArray(rel.assets) ? rel.assets : [];
+            for (var i = 0; i < assets.length; i += 1) {
+              var a = assets[i];
+              if (a.name === 'navivote-ios-unsigned-liveactivity.ipa') {
+                var el1 = document.getElementById('ipaLiveSize');
+                if (el1) el1.textContent = formatMb(a.size);
+              } else if (a.name === 'navivote-ios-unsigned-core.ipa') {
+                var el2 = document.getElementById('ipaCoreSize');
+                if (el2) el2.textContent = formatMb(a.size);
+              }
+            }
+          })
+          .catch(function () {
+            // Static download links stay active even if GitHub API is unreachable
+          });
+      })();
+    </script>
+  </body>
+</html>

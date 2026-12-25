@@ -151,23 +151,30 @@ export function registerConsensusRoute(
       });
 
       const settled = await Promise.allSettled(tasks);
+      const cacheHitSet = new Set(cacheHits);
       settled.forEach((result, idx) => {
         const provider = ALL_PROVIDERS[idx];
         if (result.status === 'fulfilled') {
           routes.push(result.value);
+          metric('navivote.provider.call', 1, {
+            provider,
+            outcome: cacheHitSet.has(provider) ? 'cache_hit' : 'success',
+          });
         } else {
           const reason = result.reason as ProviderError | unknown;
-          if (
+          const providerErr =
             reason &&
             typeof reason === 'object' &&
             'code' in reason &&
             'provider' in reason &&
             'message' in reason
-          ) {
-            errors.push(reason as ProviderError);
-          } else {
-            errors.push(toProviderError(provider, reason));
-          }
+              ? (reason as ProviderError)
+              : toProviderError(provider, reason);
+          errors.push(providerErr);
+          metric('navivote.provider.call', 1, {
+            provider,
+            outcome: providerErr.code === 'MISSING_KEY' ? 'missing_key' : 'error',
+          });
         }
       });
     }

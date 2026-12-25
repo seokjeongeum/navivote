@@ -59,6 +59,26 @@ export function SettingsScreen({
         <span className="pill pill-majority">열기</span>
       </button>
 
+      <a
+        href="/ios"
+        className="card-elevated row-between"
+        style={{
+          textDecoration: 'none',
+          color: 'inherit',
+          borderColor: 'rgba(16, 185, 129, 0.4)',
+        }}
+      >
+        <div>
+          <div style={{ fontWeight: 800, fontSize: 14.5 }}>
+            iOS 네이티브 앱 설치 허브 (/ios)
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+            무료 Apple ID용 .ipa 2종 다운로드 · Sideloadly Local Anisette 4단계
+          </div>
+        </div>
+        <span className="pill pill-unanimous">이동</span>
+      </a>
+
       <div className="card stack">
         <p className="section-label" style={{ marginBottom: 2 }}>
           동작 모드 및 API 키 상태

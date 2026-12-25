@@ -16,7 +16,15 @@ public struct NaviVoteLiveActivityWidget: Widget {
         ActivityConfiguration(for: NaviVoteActivityAttributes.self) { context in
             // Lock Screen Live Activity Banner (3-app majority-vote summary card)
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Color.cyan.opacity(0.22))
+                            .frame(width: 40, height: 40)
+                        Image(systemName: maneuverSymbolName(context.state.maneuverCode))
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundColor(.cyan)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(context.state.primaryDistanceText)
@@ -47,6 +55,35 @@ public struct NaviVoteLiveActivityWidget: Widget {
                     }
                 }
 
+                if !context.state.laneSummary.isEmpty || !context.state.highwayHint.isEmpty {
+                    HStack(spacing: 6) {
+                        if !context.state.laneSummary.isEmpty {
+                            Text("차로 · \(context.state.laneSummary)")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.cyan.opacity(0.22))
+                                .foregroundColor(.cyan)
+                                .clipShape(Capsule())
+                                .lineLimit(1)
+                        }
+                        if !context.state.highwayHint.isEmpty {
+                            HStack(spacing: 3) {
+                                Image(systemName: "signpost.right.fill")
+                                    .font(.caption2)
+                                Text(context.state.highwayHint)
+                                    .font(.caption2.bold())
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.green.opacity(0.24))
+                            .foregroundColor(Color(red: 0.65, green: 0.96, blue: 0.78))
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
+
                 ProgressView(value: min(1.0, max(0.0, context.state.progressRatio)))
                     .tint(.green)
 
@@ -73,8 +110,13 @@ public struct NaviVoteLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Text(context.state.primaryDistanceText)
-                        .font(.headline.bold())
+                    HStack(spacing: 4) {
+                        Image(systemName: maneuverSymbolName(context.state.maneuverCode))
+                            .font(.subheadline.bold())
+                            .foregroundColor(.cyan)
+                        Text(context.state.primaryDistanceText)
+                            .font(.headline.bold())
+                    }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Text(context.state.statusLabel)
@@ -85,21 +127,62 @@ public struct NaviVoteLiveActivityWidget: Widget {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(context.state.primaryRoadName) · \(context.state.primaryManeuver)")
                             .font(.caption.bold())
+                            .lineLimit(1)
+                        if !context.state.highwayHint.isEmpty {
+                            Text(context.state.highwayHint)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.green)
+                                .lineLimit(1)
+                        } else if !context.state.laneSummary.isEmpty {
+                            Text("차로 · \(context.state.laneSummary)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.cyan)
+                                .lineLimit(1)
+                        }
                         Text("\(context.state.arrivalClockKo) · \(context.state.remainingDistanceText)")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
                 }
             } compactLeading: {
-                Text(context.state.primaryDistanceText)
-                    .font(.caption2.bold())
+                HStack(spacing: 3) {
+                    Image(systemName: maneuverSymbolName(context.state.maneuverCode))
+                        .font(.caption2.bold())
+                        .foregroundColor(.cyan)
+                    Text(context.state.primaryDistanceText)
+                        .font(.caption2.bold())
+                }
             } compactTrailing: {
                 Text(context.state.statusLabel)
                     .font(.caption2)
                     .foregroundColor(.cyan)
             } minimal: {
-                Image(systemName: "location.north.fill")
+                Image(systemName: maneuverSymbolName(context.state.maneuverCode))
+                    .foregroundColor(.cyan)
             }
+        }
+    }
+
+    private func maneuverSymbolName(_ code: String) -> String {
+        switch code {
+        case "LEFT":
+            return "arrow.turn.up.left"
+        case "RIGHT":
+            return "arrow.turn.up.right"
+        case "SLIGHT_LEFT":
+            return "arrow.up.left"
+        case "SLIGHT_RIGHT":
+            return "arrow.up.right"
+        case "UTURN":
+            return "arrow.uturn.left"
+        case "ROUNDABOUT":
+            return "arrow.triangle.2.circlepath"
+        case "HIGHWAY_EXIT", "HIGHWAY_ENTER":
+            return "arrow.up.right.square"
+        case "ARRIVE":
+            return "flag.checkered"
+        default:
+            return "arrow.up"
         }
     }
 
