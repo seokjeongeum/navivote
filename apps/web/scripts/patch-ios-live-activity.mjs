@@ -94,13 +94,13 @@ function patchCapAppSpmPackageSwift(iosAppDir) {
   );
 
   // Add NaviVoteWidgetDeps target right before the final closing of targets: [ ... ]
-  const targetsEndRe = /(\n\s*\)\s*\n\s*\]\s*\n\))/;
+  const targetsEndRe = /(\n\s*\))(\s*\n\s*\]\s*\n\))/;
   if (!targetsEndRe.test(pkg)) {
     throw new Error('Could not locate targets array closing in CapApp-SPM/Package.swift');
   }
   pkg = pkg.replace(
     targetsEndRe,
-    `,\n        .target(\n            name: "NaviVoteWidgetDeps",\n            dependencies: [\n                .product(name: "NaviVoteActivityShared", package: "${bridgePkgName}")\n            ]\n        )\n    ]\n)`,
+    `$1,\n        .target(\n            name: "NaviVoteWidgetDeps",\n            dependencies: [\n                .product(name: "NaviVoteActivityShared", package: "${bridgePkgName}")\n            ]\n        )$2`,
   );
 
   fs.writeFileSync(pkgPath, pkg, 'utf8');
