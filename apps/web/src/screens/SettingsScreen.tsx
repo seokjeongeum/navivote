@@ -25,6 +25,7 @@ import { scheduleIosResignReminder } from '../services/platform';
 import { getResignStatus, markResignedNow, type ResignStatus } from '../services/resignTracker';
 import { playTurnChime } from '../services/soundEffects';
 import { speakKo } from '../services/speech';
+import { resetWebAppCachesAndReload } from '../services/swReset';
 import {
   checkLatestReleaseVersion,
   getAppBuildInfo,
@@ -54,6 +55,7 @@ export function SettingsScreen({
   const [resignStatus, setResignStatus] = useState<ResignStatus>(() => getResignStatus());
   const [resignNote, setResignNote] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [resettingCaches, setResettingCaches] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -84,6 +86,15 @@ export function SettingsScreen({
         ? '재서명 시각이 기록되었으며 D+6 로컬 알림이 예약되었습니다.'
         : '재서명 시각이 기록되었습니다 (웹/비권한 환경: 앱 내 배너로 안내).',
     );
+  };
+
+  const handleResetCaches = async () => {
+    setResettingCaches(true);
+    try {
+      await resetWebAppCachesAndReload();
+    } catch {
+      setResettingCaches(false);
+    }
   };
 
   const movePriority = (idx: number, delta: -1 | 1) => {
@@ -126,7 +137,7 @@ export function SettingsScreen({
       </button>
 
       <a
-        href="/ios"
+        href="/ios/index.html"
         className="card-elevated row-between"
         style={{
           textDecoration: 'none',
@@ -477,7 +488,7 @@ export function SettingsScreen({
           >
             재서명 완료 기록 (D-7 리셋)
           </button>
-          <a href="/ios" className="btn btn-sm" style={{ textDecoration: 'none' }}>
+          <a href="/ios/index.html" className="btn btn-sm" style={{ textDecoration: 'none' }}>
             /ios 허브
           </a>
         </div>
@@ -486,6 +497,31 @@ export function SettingsScreen({
             {resignNote}
           </div>
         )}
+      </div>
+
+      <div className="card stack">
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 5 }}>
+            <RefreshCw size={13} color="#38bdf8" />
+            웹앱 캐시 · 버전 관리
+          </p>
+          <span className="pill tabular" style={{ fontSize: 10.5 }}>
+            v{buildInfo.version}
+            {buildInfo.sha ? ` · ${buildInfo.sha}` : ''}
+          </span>
+        </div>
+        <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+          구형 Service Worker가 <code>/ios</code> 이동을 가로채거나 오래된 화면이 보일 때 실행하세요. 즐겨찾기·투표 기록·재서명 시각·설정은 보존되며, 오프라인 지도 타일은 주행 시 자동 재캐시됩니다.
+        </div>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={resettingCaches}
+          onClick={() => void handleResetCaches()}
+        >
+          <RefreshCw size={13} className={resettingCaches ? 'spin' : undefined} />
+          {resettingCaches ? '캐시 정리 및 새로고침 중…' : '웹 캐시 초기화 및 최신 버전 새로고침'}
+        </button>
       </div>
     </div>
   );

@@ -513,7 +513,7 @@ export function DiagnosticsScreen({
           </span>
           {releaseStatus?.hasUpdate && releaseStatus.latestVersion && (
             <a
-              href="/ios"
+              href="/ios/index.html"
               target="_blank"
               rel="noreferrer"
               className="pill pill-tie"
@@ -1424,7 +1424,7 @@ export function DiagnosticsScreen({
         </div>
 
         <a
-          href="/ios"
+          href="/ios/index.html"
           className="btn btn-sm"
           style={{ textDecoration: 'none', justifyContent: 'center' }}
         >

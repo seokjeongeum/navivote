@@ -40,6 +40,7 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globIgnores: ['ios/**'],
         navigateFallbackDenylist: [/^\/api\//, /^\/health$/, /^\/ios(?:\/|$)/],
         skipWaiting: true,
         clientsClaim: true,

@@ -210,12 +210,92 @@
       }
       .note {
         font-size: 11.5px;
-        color: var(--muted);
         background: rgba(245, 158, 11, 0.1);
         border: 1px solid rgba(245, 158, 11, 0.35);
         color: #fde68a;
         border-radius: 10px;
         padding: 9px 11px;
+      }
+      .device-banner {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        background: rgba(37, 99, 235, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.38);
+        border-radius: 14px;
+        padding: 12px 13px;
+        font-size: 12.5px;
+        color: #dbeafe;
+      }
+      .device-banner.ios-mode {
+        background: rgba(245, 158, 11, 0.12);
+        border-color: rgba(245, 158, 11, 0.45);
+        color: #fef3c7;
+      }
+      .device-banner strong { color: #ffffff; }
+      .device-banner-title {
+        font-size: 13px;
+        font-weight: 800;
+      }
+      .device-banner-copy {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .device-url {
+        font-size: 11px;
+        color: #fde68a;
+        word-break: break-all;
+      }
+      .ipa-hint {
+        margin: 0;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      details.optional-details {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 13px 14px;
+      }
+      details.optional-details summary {
+        list-style: none;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 800;
+        color: #cbd5e1;
+      }
+      details.optional-details summary::-webkit-details-marker {
+        display: none;
+      }
+      details.optional-details summary::after {
+        content: '펼치기';
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--sky);
+        flex-shrink: 0;
+      }
+      details.optional-details[open] summary::after {
+        content: '접기';
+      }
+      .optional-body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
+      }
+      .mini-btn.primary {
+        background: rgba(37, 99, 235, 0.28);
+        border-color: rgba(96, 165, 250, 0.55);
+        color: #eff6ff;
       }
       .footer {
         text-align: center;
@@ -237,6 +317,19 @@
         <div>
           <h1>NaviVote iOS 설치 허브</h1>
           <p>무료 개인 Apple ID($0)용 무서명 .ipa 다운로드 및 Windows Sideloadly Local Anisette 설치 안내</p>
+        </div>
+      </section>
+
+      <section id="deviceBanner" class="device-banner" aria-label="접속 기기 안내">
+        <div id="deviceBannerTitle" class="device-banner-title">Windows PC / 데스크톱 안내</div>
+        <div id="deviceBannerText">
+          아래 <strong>.ipa</strong>를 다운로드한 뒤 Sideloadly에 끌어다 놓으면 무료 Apple ID($0)로 바로 설치됩니다.
+        </div>
+        <div id="deviceCopyRow" class="device-banner-copy" style="display: none;">
+          <span id="pcHubUrlText" class="device-url">https://navivote.vercel.app/ios/index.html</span>
+          <button id="copyPcUrlBtn" type="button" class="mini-btn primary" style="flex: 0 0 auto; min-width: 0; padding: 7px 11px;">
+            PC용 설치 주소 복사
+          </button>
         </div>
       </section>
 
@@ -266,17 +359,9 @@
           <span id="ipaCoreSize" class="ipa-badge">.ipa 받기</span>
         </a>
 
-        <div class="sidestore-row">
-          <a
-            class="mini-btn"
-            href="sidestore://source?url=https%3A%2F%2Fgithub.com%2Fseokjeongeum%2Fnavivote%2Freleases%2Fdownload%2Fios-latest%2Fsidestore-source.json"
-          >
-            SideStore 1탭 소스 추가
-          </a>
-          <button id="copySourceBtn" type="button" class="mini-btn">
-            SideStore 소스 URL 복사
-          </button>
-        </div>
+        <p id="ipaDownloadHint" class="ipa-hint">
+          Windows PC에서는 받은 <code>.ipa</code> 파일을 아래 Sideloadly 창에 그대로 드래그해 서명·설치합니다.
+        </p>
       </section>
 
       <section class="card" aria-label="Windows Sideloadly Local Anisette 설치 가이드">
@@ -319,6 +404,26 @@
         </ol>
       </section>
 
+      <details class="optional-details" aria-label="SideStore 전용 선택 섹션">
+        <summary>3. 선택: SideStore 이미 설치된 기기 전용</summary>
+        <div class="optional-body">
+          <div class="note">
+            <strong>주의:</strong> <code>SideStore 1탭 소스 추가</code>(<code>sidestore://</code>)는 iPhone에 <strong>SideStore 앱이 이미 설치되어 있을 때만</strong> 열립니다. 미설치 상태에서 탭하면 Safari가 <em>&ldquo;주소가 유효하지 않기 때문에 페이지를 열 수 없습니다&rdquo;</em> 오류를 표시합니다.
+          </div>
+          <div class="sidestore-row">
+            <button id="copySourceBtn" type="button" class="mini-btn primary">
+              SideStore 소스 URL 복사
+            </button>
+            <a
+              class="mini-btn"
+              href="sidestore://source?url=https%3A%2F%2Fgithub.com%2Fseokjeongeum%2Fnavivote%2Freleases%2Fdownload%2Fios-latest%2Fsidestore-source.json"
+            >
+              SideStore 1탭 소스 추가 (설치됨 전용)
+            </a>
+          </div>
+        </div>
+      </details>
+
       <div class="footer">
         <a href="https://github.com/seokjeongeum/navivote/releases/tag/ios-latest" target="_blank" rel="noopener">GitHub Releases (ios-latest)</a>
         ·
@@ -330,21 +435,61 @@
       (function () {
         var sourceUrl =
           'https://github.com/seokjeongeum/navivote/releases/download/ios-latest/sidestore-source.json';
+        var pcHubUrl =
+          (window.location && window.location.origin && window.location.origin !== 'null'
+            ? window.location.origin
+            : 'https://navivote.vercel.app') + '/ios/index.html';
+
+        function copyText(text, btn, doneLabel, resetLabel, promptTitle) {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () {
+              btn.textContent = doneLabel;
+              setTimeout(function () {
+                btn.textContent = resetLabel;
+              }, 2200);
+            }).catch(function () {
+              window.prompt(promptTitle, text);
+            });
+          } else {
+            window.prompt(promptTitle, text);
+          }
+        }
+
+        var ua = navigator.userAgent || '';
+        var isIpadOs = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+        var isIos = /iPhone|iPad|iPod/i.test(ua) || isIpadOs;
+        var banner = document.getElementById('deviceBanner');
+        var bannerTitle = document.getElementById('deviceBannerTitle');
+        var bannerText = document.getElementById('deviceBannerText');
+        var copyRow = document.getElementById('deviceCopyRow');
+        var pcHubUrlText = document.getElementById('pcHubUrlText');
+        var ipaHint = document.getElementById('ipaDownloadHint');
+
+        if (pcHubUrlText) pcHubUrlText.textContent = pcHubUrl;
+
+        if (isIos && banner && bannerTitle && bannerText) {
+          banner.classList.add('ios-mode');
+          bannerTitle.textContent = 'iPhone / iPad Safari 접속 감지';
+          bannerText.innerHTML =
+            '무료 개인 Apple ID($0)는 Safari 원탭 설치가 차단됩니다. <strong>Windows PC 브라우저</strong>에서 아래 주소를 열어 <code>.ipa</code>를 받고 Sideloadly로 설치하세요.';
+          if (copyRow) copyRow.style.display = 'flex';
+          if (ipaHint) {
+            ipaHint.textContent =
+              'iPhone에서 .ipa를 탭하면 파일 앱으로 저장되며(직접 설치 불가), AirDrop·iCloud Drive로 PC에 보낼 수 있습니다.';
+          }
+        }
+
+        var copyPcBtn = document.getElementById('copyPcUrlBtn');
+        if (copyPcBtn) {
+          copyPcBtn.addEventListener('click', function () {
+            copyText(pcHubUrl, copyPcBtn, 'PC 주소 복사 완료!', 'PC용 설치 주소 복사', 'Windows PC에서 열 주소를 복사하세요:');
+          });
+        }
+
         var copyBtn = document.getElementById('copySourceBtn');
         if (copyBtn) {
           copyBtn.addEventListener('click', function () {
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              navigator.clipboard.writeText(sourceUrl).then(function () {
-                copyBtn.textContent = '소스 URL 복사 완료!';
-                setTimeout(function () {
-                  copyBtn.textContent = 'SideStore 소스 URL 복사';
-                }, 2200);
-              }).catch(function () {
-                window.prompt('SideStore 소스 URL을 복사하세요:', sourceUrl);
-              });
-            } else {
-              window.prompt('SideStore 소스 URL을 복사하세요:', sourceUrl);
-            }
+            copyText(sourceUrl, copyBtn, '소스 URL 복사 완료!', 'SideStore 소스 URL 복사', 'SideStore 소스 URL을 복사하세요:');
           });
         }
 
