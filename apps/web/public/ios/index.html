@@ -540,6 +540,17 @@
           </ol>
         </details>
 
+        <details class="trouble-details" aria-label="iloader 로그인 오류 -29004 및 -20970 해결법">
+          <summary>iloader 로그인 오류 (-29004 / -20970) 해결법</summary>
+          <ol class="trouble-list">
+            <li><strong>⚠️ -20970 계정 잠금 주의 (2026-12-25~):</strong> <code>Auth error -20970</code>은 비밀번호 오타가 아니라 Apple이 클라이언트 식별 누락 요청을 <strong>비밀번호 확인 전에</strong> 거부할 때 발생합니다. 같은 도구에서 <strong>반복 로그인·비밀번호 변경을 멈추세요</strong>(계정 잠금 위험).</li>
+            <li><strong>가장 안전한 우회 (추천):</strong> 위 <strong>Windows Sideloadly + Local Anisette</strong>(비-Store Apple 공식 iTunes/iCloud)로 <code>.ipa</code>를 직접 서명·설치하거나 <code>iloader v2.4.8+</code> 패치를 기다리세요.</li>
+            <li><strong>iloader v2.4.7 -29004 조치:</strong> 우측 상단 톱니바퀴 없이 메인 화면 <strong><code>INSTALLERS</code> 아래 인라인 <code>SETTINGS</code> 패널</strong> → <code>Anisette Server</code>를 <code>Jkcoxson (Mac)</code>에서 <strong><code>iloader</code></strong>(없으면 <strong><code>Use custom Anisette server</code></strong> → <code>https://ani.iloader.app</code>)로 변경 → 빨간 <strong><code>Reset Anisette State</code></strong> 클릭 → 좌측 <strong><code>ACCOUNT</code></strong>에서 <strong>1회만</strong> 재로그인합니다.</li>
+            <li><strong>시간·VPN 점검:</strong> Windows <code>설정 → 시간 및 언어 → 지금 동기화</code> 및 VPN 해제 상태를 확인하세요. <code>Don't use keyring</code>은 기본 저장소 오류 시에만 사용합니다.</li>
+            <li><strong>자체 Docker Anisette V3 (선택):</strong> <code>docker run -d --restart always --name anisette-v3 -p 6969:6969 -v anisette-v3_data:/home/Alcoholic/.config/anisette-v3 dadoum/anisette-v3-server</code> 실행 후 <code>Use custom Anisette server</code>에 <code>http://&lt;PC-로컬IP&gt;:6969</code>를 지정하세요.</li>
+          </ol>
+        </details>
+
         <button id="downloadIcsBtn" type="button" class="mini-btn primary" style="width: 100%; min-width: 0;">
           무료 7일 재서명 D+6 캘린더 알림 등록 (.ics)
         </button>

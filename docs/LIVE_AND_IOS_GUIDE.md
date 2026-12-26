@@ -211,24 +211,28 @@ Windows PC나 iPhone Safari에서 **`https://navivote.vercel.app/ios`** 에 접�
 4. **회사/학교 MDM 프로파일 확인**: `설정 → 일반 → VPN 및 기기 관리`에 관리 프로파일(MDM)이 설치되어 있으면 보안 정책으로 `개발자 모드`가 숨겨질 수 있습니다.
 5. **설치 완료 상태 점검**: 홈 화면의 아이콘이 회색/대기 중이거나 설치가 미완성이면 Windows Sideloadly에서 `Local Anisette` 상태로 `.ipa`를 다시 설치합니다.
 
-### 트러블슈팅: `GrandSlam Auth error -29004 (possible environment mismatch)`
-Windows에서 `iloader` / `isideload` / SideStore로 최초 로그인할 때 아래와 같은 오류가 뜨는 경우, **내 Apple ID나 `.ipa` 파일 문제가 아니라 공용 원격 Anisette 서버(`mac-ani.jkcoxson.com` 등)와 Apple 인증 서버(GrandSlam) 간 환경 헤더 불일치**가 원인입니다.
+### 트러블슈팅: `GrandSlam Auth error -29004 / -20970` (`iloader v2.4.7` 기준)
+Windows에서 `iloader` / `isideload` / SideStore로 최초 로그인할 때 아래 오류가 발생하는 경우, **내 Apple ID나 `.ipa` 파일 문제가 아니라 원격 Anisette 서버 및 Apple 인증 서버(GrandSlam) 헤더 검증 변경**이 원인입니다.
 
 ```text
-GrandSlam error during initial login request
 Auth error -29004: This action could not be completed due to possible environment mismatch.
+Auth error -20970: Your account information was entered incorrectly.
 ```
 
-아래 순서대로 해결하세요:
-1. **`iloader` 내 원격 Anisette 서버 교체 및 초기화 (가장 빠름)**
-   - `iloader` → 우측 상단 **Settings(⚙)** → **Reset Anisette State** 클릭
-   - **Anisette Server**를 기본 서버 대신 **`SideStore (New)`** 또는 **`SideStore (Alternative)`**로 변경 후 다시 로그인합니다.
-   - iPhone과 PC 시간 자동 동기화(Windows `설정 → 시간 및 언어 → 지금 동기화`) 및 VPN 해제 상태도 함께 확인합니다.
-2. **Windows Sideloadly + Local Anisette 사용 (공용 서버 장애 우회, 추천)**
+> **⚠️ `-20970` 계정 잠금 주의 (2026년 12월 25일~)**: Apple이 클라이언트 식별 헤더가 누락된 로그인 요청을 **비밀번호 확인 전에** `-20970`으로 거부하고 있습니다. **같은 도구에서 비밀번호를 반복 재시도하거나 변경하지 마세요**(계정 잠금 위험).
+
+아래 우선순위대로 해결하세요:
+1. **Windows Sideloadly + Local Anisette 사용 (가장 안전 · 최우선 권장)**
+   - 공용 원격 Anisette 서버 장애(`-29004`) 및 `iloader v2.4.7`의 `-20970` 이슈를 우회합니다.
    - Microsoft Store 버전이 아닌 **Apple 공식 설치 파일(non-Store)** 로 [iTunes 64-bit](https://www.apple.com/itunes/download/win64)와 [iCloud for Windows](https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe)를 설치합니다(실행·로그인은 불필요).
    - [Sideloadly](https://sideloadly.io/) → **Advanced Options** → Anisette 옵션을 **`Local Anisette`**로 선택하고 `navivote-ios-unsigned-liveactivity.ipa`를 바로 USB/Wi-Fi로 서명·설치합니다.
-3. **자체 Docker Anisette V3 서버 실행 (SideStore 장기 안정화)**
-   - PC에 Docker Desktop이 있다면 아래 명령으로 로컬 Anisette 서버를 띄우고 `iloader` / SideStore의 Custom Anisette URL에 `http://<PC-로컬IP>:6969`를 지정할 수 있습니다:
+2. **`iloader v2.4.7` 내 원격 Anisette 서버 교체 (`-29004` 발생 시)**
+   - `iloader v2.4.7` 우측 상단에는 `Settings(⚙)` 아이콘이 없으며(`Donate` · `GitHub`만 표시), 메인 화면 **`INSTALLERS` 아래 인라인 `SETTINGS` 패널**을 사용합니다.
+   - **`Anisette Server`**가 `Jkcoxson (Mac)`(`mac-ani.jkcoxson.com`)으로 되어 있으면 **`iloader` (`ani.iloader.app`)** 또는 **`SideStore` / `StikStore`** 서버로 변경합니다. *(드롭다운에 없으면 바로 아래 **`Use custom Anisette server`** 클릭 → `https://ani.iloader.app` 입력 — `iloader v2.4.6+` 공식 `-29004` 우회 기본 서버)*
+   - 같은 `SETTINGS` 패널의 빨간 **`Reset Anisette State`** 버튼을 클릭한 뒤, 좌측 **`ACCOUNT`** 패널에서 **1회만** 로그인 재시도합니다. *(iPhone·PC 시간 자동 동기화 및 VPN 해제 확인; `Don't use keyring`은 기본 자격 증명 저장소 오류가 날 때만 선택)*
+   - 서버 변경 후 **`Auth error -20970`**이 뜨면 **더 이상 재시도하지 말고** 위 1번 **Sideloadly (`Local Anisette`)**로 전환하거나 `iloader v2.4.8+` 패치를 기다리세요. *(참고: iOS 온디바이스 도구 중 `SideInstaller v2.7.1`은 2026-12-26 `-20970` 패치가 반영됨)*
+3. **자체 Docker Anisette V3 서버 실행 (장기 안정화 선택 옵션)**
+   - PC에 Docker Desktop이 있다면 아래 명령으로 로컬 Anisette 서버를 띄우고 `iloader`의 **`Use custom Anisette server`** 또는 SideStore URL에 `http://<PC-로컬IP>:6969`를 지정할 수 있습니다:
      ```bash
      docker run -d --restart always --name anisette-v3 -p 6969:6969 -v anisette-v3_data:/home/Alcoholic/.config/anisette-v3 dadoum/anisette-v3-server
      ```
