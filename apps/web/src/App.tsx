@@ -385,6 +385,7 @@ export function App() {
         <PreviewScreen
           trip={tripPlan}
           settings={settings}
+          favorites={favorites}
           isDestinationFavorite={isTripDestFavorite}
           onToggleDestinationFavorite={handleToggleTripDestFavorite}
           onUpdateTripPlan={(next) => {

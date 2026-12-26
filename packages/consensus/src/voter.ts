@@ -382,6 +382,12 @@ function corridorsMatch(a: ProviderVoteOption, b: ProviderVoteOption): boolean {
     return false;
   }
 
+  // First-turn bucket equality (LEFT / RIGHT / STRAIGHT / ROUNDABOUT) always clusters as majority
+  // even when downstream corridors diverge >55m or provider road names differ.
+  if (!isSplitSensitive && a.bucket === b.bucket) {
+    return true;
+  }
+
   // Immediate post-junction match for two providers continuing STRAIGHT past an early turn
   // (e.g., TMAP turns at 100m, while Naver turns at 200m and Kakao turns at 300m -> both go STRAIGHT at 100m)
   if (a.bucket === 'STRAIGHT' && b.bucket === 'STRAIGHT') {

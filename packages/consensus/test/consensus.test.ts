@@ -1317,4 +1317,102 @@ describe('Phase 18 voice commands & TSP waypoint optimizer', () => {
     );
     assert.deepEqual(ranked.map((r) => r.name), ['판교역']);
   });
+
+  it('Phase 25: clusters identical LEFT buckets unconditionally into 2-1 majority even when downstream diverges >80m', () => {
+    const makeTurnLeft = (
+      provider: 'tmap' | 'naver' | 'kakao',
+      roadName: string,
+      westOffsetM: number,
+      durSec: number,
+    ): NormalizedRoute => {
+      const p0 = ORIGIN;
+      const p1 = offsetPoint(ORIGIN, 100, 0);
+      const p2 = offsetPoint(ORIGIN, 100, -120);
+      const p3 = offsetPoint(ORIGIN, 100 + westOffsetM, -380);
+      const polyline = [p0, p1, p2, p3];
+      const cum = computeCumulativeDistances(polyline);
+      return {
+        provider,
+        preference: 'RECOMMENDED',
+        fetchedAt: 1_000,
+        summary: { totalDistanceM: Math.round(cum[3]), totalDurationSec: durSec, tollFareKrw: 0 },
+        polyline,
+        cumulativeDistancesM: cum,
+        steps: [
+          {
+            index: 0,
+            point: p1,
+            cumulativeDistanceM: Math.round(cum[1]),
+            stepDistanceM: 100,
+            stepDurationSec: 20,
+            maneuver: 'LEFT',
+            rawTypeCode: 12,
+            roadName,
+            instruction: `${roadName} 좌회전`,
+          },
+          {
+            index: 1,
+            point: p3,
+            cumulativeDistanceM: Math.round(cum[3]),
+            stepDistanceM: Math.round(cum[3] - cum[1]),
+            stepDurationSec: durSec - 20,
+            maneuver: 'DESTINATION',
+            rawTypeCode: 201,
+            roadName: '도착지',
+            instruction: '도착',
+          },
+        ],
+      };
+    };
+
+    const tmap = makeTurnLeft('tmap', '동탄신리천로', 0, 2040);
+    const kakao = makeTurnLeft('kakao', '동부대로', 140, 1860); // >80m downstream divergence & different roadName
+    const naverStraight = buildStraightThenTurnRoute('naver', 'STRAIGHT', 2040);
+
+    const vote = voteNextTurn({ routes: [tmap, naverStraight, kakao] });
+    assert.equal(vote.status, 'MAJORITY');
+    assert.equal(vote.bucket, 'LEFT');
+    assert.deepEqual(vote.agreeingProviders.sort(), ['kakao', 'tmap']);
+    assert.deepEqual(vote.dissentingProviders, ['naver']);
+  });
+
+  it('Phase 25: applies TMAP congestion codes, urban vs highway speed thresholds, and weighted merge speed', () => {
+    const raw = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [127.1, 37.2] },
+          properties: { totalDistance: 4000, totalTime: 400, totalFare: 0, pointType: 'SP' },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: [[127.1, 37.2], [127.105, 37.2]] },
+          properties: { distance: 500, time: 58, speed: 31, roadName: '동탄신리천로' }, // urban 31 km/h -> SMOOTH
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: [[127.105, 37.2], [127.12, 37.2]] },
+          properties: { distance: 1500, time: 135, speed: 40, roadName: '동탄신리천로' }, // urban 40 km/h -> SMOOTH, weighted avg ~38
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: [[127.12, 37.2], [127.14, 37.2]] },
+          properties: { distance: 2000, time: 232, speed: 31, roadName: '경부고속도로' }, // highway 31 km/h -> SLOW
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: [[127.14, 37.2], [127.145, 37.2]] },
+          properties: { distance: 500, time: 30, speed: 60, congestion: 4, roadName: '신갈JC' }, // explicit congestion=4 -> CONGESTED
+        },
+      ],
+    };
+
+    const route = normalizeTmapRoute(raw, 'RECOMMENDED', 1_000);
+    assert.ok(route.trafficSegments && route.trafficSegments.length === 3);
+    assert.equal(route.trafficSegments[0].level, 'SMOOTH');
+    assert.equal(route.trafficSegments[0].speedKmh, 38); // (31*500 + 40*1500)/2000 = 37.75 -> 38
+    assert.equal(route.trafficSegments[1].level, 'SLOW');
+    assert.equal(route.trafficSegments[2].level, 'CONGESTED');
+  });
 });

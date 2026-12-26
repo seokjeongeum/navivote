@@ -16,10 +16,36 @@ export function isTunnelOrUnderpassText(roadName: string, instruction: string): 
   return TUNNEL_OR_UNDERPASS_RE.test(`${roadName} ${instruction}`);
 }
 
-function trafficLevelFromSpeedKmh(speedKmh: number): TrafficLevel {
+const HIGHWAY_LIKE_RE = /(고속도로|순환대로|간선|대로|IC|JC)/u;
+
+function isHighwayLikeSegment(roadName: string, segLenM: number, speedKmh: number): boolean {
+  return HIGHWAY_LIKE_RE.test(roadName) || segLenM > 1_500 || speedKmh >= 65;
+}
+
+function mapTmapCongestionCode(code: number | undefined): TrafficLevel | null {
+  switch (code) {
+    case 1:
+      return 'SMOOTH';
+    case 2:
+      return 'SLOW';
+    case 3:
+    case 4:
+      return 'CONGESTED';
+    default:
+      return null;
+  }
+}
+
+function trafficLevelFromSpeedKmh(speedKmh: number, isHighway = false): TrafficLevel {
   if (!Number.isFinite(speedKmh) || speedKmh <= 0) return 'UNKNOWN';
-  if (speedKmh < 18) return 'CONGESTED';
-  if (speedKmh < 40) return 'SLOW';
+  if (isHighway) {
+    if (speedKmh < 25) return 'CONGESTED';
+    if (speedKmh < 55) return 'SLOW';
+    return 'SMOOTH';
+  }
+  // Urban arterial / city street thresholds (e.g., 31 km/h on Dongtan city roads is normal flow)
+  if (speedKmh < 12) return 'CONGESTED';
+  if (speedKmh < 25) return 'SLOW';
   return 'SMOOTH';
 }
 
@@ -53,17 +79,28 @@ function mapKakaoTrafficState(code: number | undefined): TrafficLevel {
 }
 
 function mergeAdjacentTrafficSegments(segments: TrafficSegment[]): TrafficSegment[] {
-  const merged: TrafficSegment[] = [];
+  const merged: Array<TrafficSegment & { _speedWeightSum: number; _speedDistSum: number }> = [];
   for (const seg of segments) {
-    if (seg.endRatio <= seg.startRatio + 1e-4) continue;
+    const span = seg.endRatio - seg.startRatio;
+    if (span <= 1e-4) continue;
+    const hasSpeed = typeof seg.speedKmh === 'number' && Number.isFinite(seg.speedKmh) && seg.speedKmh > 0;
     const prev = merged[merged.length - 1];
     if (prev && prev.level === seg.level && Math.abs(prev.endRatio - seg.startRatio) < 0.01) {
       prev.endRatio = seg.endRatio;
+      if (hasSpeed) {
+        prev._speedWeightSum += seg.speedKmh! * span;
+        prev._speedDistSum += span;
+        prev.speedKmh = Math.round(prev._speedWeightSum / prev._speedDistSum);
+      }
     } else {
-      merged.push({ ...seg });
+      merged.push({
+        ...seg,
+        _speedWeightSum: hasSpeed ? seg.speedKmh! * span : 0,
+        _speedDistSum: hasSpeed ? span : 0,
+      });
     }
   }
-  return merged;
+  return merged.map(({ _speedWeightSum: _sw, _speedDistSum: _sd, ...rest }) => rest);
 }
 
 /** Normalizes Korean road names for fuzzy cross-provider comparison. */
@@ -203,6 +240,8 @@ interface TmapFeature {
     distance?: number;
     time?: number;
     speed?: number;
+    congestion?: number;
+    roadType?: number | string;
     traffic?: number[][];
   };
 }
@@ -259,9 +298,17 @@ export function normalizeTmapRoute(
             : typeof props.time === 'number' && props.time > 0
               ? (segLenM / props.time) * 3.6
               : 0;
+        const explicitCode =
+          typeof props.congestion === 'number'
+            ? mapTmapCongestionCode(props.congestion)
+            : Array.isArray(props.traffic) && props.traffic.length > 0 && Array.isArray(props.traffic[0])
+              ? mapTmapCongestionCode(props.traffic[0][2])
+              : null;
+        const segRoadName = `${props.roadName ?? ''} ${props.name ?? ''} ${props.description ?? ''}`;
+        const isHighway = isHighwayLikeSegment(segRoadName, segLenM, speedKmh);
         rawTmapTraffic.push({
           distM: segLenM,
-          level: trafficLevelFromSpeedKmh(speedKmh),
+          level: explicitCode ?? trafficLevelFromSpeedKmh(speedKmh, isHighway),
           speedKmh: speedKmh > 0 ? Math.round(speedKmh) : undefined,
         });
       }

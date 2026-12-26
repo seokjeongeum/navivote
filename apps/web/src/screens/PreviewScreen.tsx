@@ -1,12 +1,15 @@
 import {
+  haversineDistanceM,
   optimizeWaypointOrder,
   PROVIDER_LABEL_KO,
   summarizeRouteTraffic,
+  type LatLng,
   type RoutePreference,
   type WaypointInput,
 } from '@navivote/consensus';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Fuel,
   GitCompareArrows,
@@ -29,6 +32,7 @@ import {
   requestConsensus,
 } from '../services/apiClient';
 import {
+  formatArrivalClockKo,
   formatConsensusStatusKo,
   formatDistanceKo,
   formatDurationKo,
@@ -45,11 +49,29 @@ import {
   type OpinetAvgPricesResponse,
   type OpinetNearbyResponse,
 } from '../services/tripCost';
-import type { AppSettings, ConsensusResponse, DriveMode, TripPlan } from '../types/app';
+import type {
+  AppSettings,
+  ConsensusResponse,
+  DriveMode,
+  FavoritePlace,
+  TripPlan,
+} from '../types/app';
+
+function resolveFavoriteLabel(
+  rawName: string,
+  point: LatLng,
+  favorites: FavoritePlace[],
+): string {
+  const match = favorites.find(
+    (f) => f.location && haversineDistanceM(f.location, point) <= 120,
+  );
+  return match?.label?.trim() || rawName;
+}
 
 interface PreviewScreenProps {
   trip: TripPlan;
   settings: AppSettings;
+  favorites?: FavoritePlace[];
   isDestinationFavorite: boolean;
   onToggleDestinationFavorite: () => void;
   onUpdateTripPlan: (next: TripPlan) => void;
@@ -63,6 +85,7 @@ const CACHE_TTL_MS = 60_000;
 export function PreviewScreen({
   trip,
   settings,
+  favorites = [],
   isDestinationFavorite,
   onToggleDestinationFavorite,
   onUpdateTripPlan,
@@ -83,6 +106,8 @@ export function PreviewScreen({
   >({ [trip.preference]: trip.consensus });
   const [switchingPref, setSwitchingPref] = useState<RoutePreference | null>(null);
   const [updatingWaypoints, setUpdatingWaypoints] = useState(false);
+  const [swappingRoute, setSwappingRoute] = useState(false);
+  const [swapError, setSwapError] = useState<string | null>(null);
   const [batchComparing, setBatchComparing] = useState(false);
   const [turnListOpen, setTurnListOpen] = useState(false);
   const [fuelPrices, setFuelPrices] = useState<OpinetAvgPricesResponse | null>(null);
@@ -90,6 +115,15 @@ export function PreviewScreen({
   const [loadingNearbyFuel, setLoadingNearbyFuel] = useState(false);
   const [nearbyRadiusM, setNearbyRadiusM] = useState<3000 | 5000>(3000);
   const [nearbySort, setNearbySort] = useState<1 | 2>(1);
+
+  const originDisplayName = useMemo(
+    () => resolveFavoriteLabel(trip.originName, trip.origin, favorites),
+    [trip.originName, trip.origin, favorites],
+  );
+  const destDisplayName = useMemo(
+    () => resolveFavoriteLabel(trip.destinationName, trip.destination, favorites),
+    [trip.destinationName, trip.destination, favorites],
+  );
 
   const fuelConfig = settings.fuelConfig ?? DEFAULT_FUEL_CONFIG;
   const effectiveFuel = useMemo(
@@ -194,6 +228,48 @@ export function PreviewScreen({
     }
   };
 
+  const handleSwapOriginDestination = async () => {
+    if (swappingRoute || updatingWaypoints || switchingPref !== null) return;
+    setSwappingRoute(true);
+    setSwapError(null);
+    const nextOrigin = trip.destination;
+    const nextOriginName = trip.destinationName;
+    const nextDestination = trip.origin;
+    const nextDestinationName = trip.originName;
+    const nextWaypoints = [...trip.waypoints].reverse();
+    try {
+      const consensus = await requestConsensus({
+        apiBaseUrl: settings.apiBaseUrl,
+        origin: nextOrigin,
+        destination: nextDestination,
+        waypoints: nextWaypoints,
+        preference: trip.preference,
+        mode: settings.mode,
+        scenarioId: trip.scenarioId,
+        tieBreakerPolicy: settings.tieBreakerPolicy,
+        priorityOrder: settings.priorityOrder,
+      });
+      cacheRef.current = { [trip.preference]: { consensus, fetchedAt: Date.now() } };
+      setCachedOptions({ [trip.preference]: consensus });
+      setNearbyFuel(null);
+      onUpdateTripPlan({
+        ...trip,
+        origin: nextOrigin,
+        originName: nextOriginName,
+        destination: nextDestination,
+        destinationName: nextDestinationName,
+        waypoints: nextWaypoints,
+        consensus,
+      });
+    } catch (err) {
+      setSwapError(
+        err instanceof Error ? `출발·도착 전환 실패: ${err.message}` : '출발·도착 전환에 실패했습니다.',
+      );
+    } finally {
+      setSwappingRoute(false);
+    }
+  };
+
   const moveWaypoint = (idx: number, delta: -1 | 1) => {
     const nextIdx = idx + delta;
     if (nextIdx < 0 || nextIdx >= trip.waypoints.length) return;
@@ -257,7 +333,8 @@ export function PreviewScreen({
   }, [routes, effectiveFuel.unitPriceKrw, fuelConfig.efficiencyKmPerUnit]);
 
   return (
-    <div className="screen-scroll">
+    <div className="preview-shell">
+      <div className="screen-scroll" style={{ paddingBottom: 16, minHeight: 0 }}>
       <div className="row-between">
         <button type="button" className="btn btn-sm" onClick={onBack}>
           <ArrowLeft size={16} /> 뒤로
@@ -288,26 +365,43 @@ export function PreviewScreen({
 
       <div>
         <div className="muted" style={{ fontSize: 12 }}>
-          {trip.originName} →
+          {originDisplayName} →{swappingRoute ? ' · 전환 중…' : ''}
         </div>
-        <div className="row-between" style={{ marginTop: 2 }}>
-          <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, minWidth: 0 }}>
-            {trip.destinationName}
+        <div className="row-between" style={{ marginTop: 2, gap: 8 }}>
+          <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800, minWidth: 0, flex: 1 }}>
+            {destDisplayName}
           </h2>
-          <button
-            type="button"
-            className={`preview-star-btn ${isDestinationFavorite ? 'saved' : ''}`}
-            onClick={onToggleDestinationFavorite}
-            aria-label={isDestinationFavorite ? '즐겨찾기 해제' : '즐겨찾기 저장'}
-            title={isDestinationFavorite ? '자주 가는 곳에 저장됨 (탭해 해제)' : '자주 가는 곳에 저장'}
-          >
-            <Star
-              size={17}
-              fill={isDestinationFavorite ? '#fbbf24' : 'none'}
-              color={isDestinationFavorite ? '#fbbf24' : '#94a3b8'}
-            />
-          </button>
+          <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="preview-swap-btn"
+              disabled={swappingRoute || updatingWaypoints || switchingPref !== null}
+              onClick={() => void handleSwapOriginDestination()}
+              aria-label="출발지와 도착지 바꾸기"
+              title="출발 ↔ 도착 전환"
+            >
+              <ArrowLeftRight size={15} />
+            </button>
+            <button
+              type="button"
+              className={`preview-star-btn ${isDestinationFavorite ? 'saved' : ''}`}
+              onClick={onToggleDestinationFavorite}
+              aria-label={isDestinationFavorite ? '즐겨찾기 해제' : '즐겨찾기 저장'}
+              title={isDestinationFavorite ? '자주 가는 곳에 저장됨 (탭해 해제)' : '자주 가는 곳에 저장'}
+            >
+              <Star
+                size={17}
+                fill={isDestinationFavorite ? '#fbbf24' : 'none'}
+                color={isDestinationFavorite ? '#fbbf24' : '#94a3b8'}
+              />
+            </button>
+          </div>
         </div>
+        {swapError && (
+          <div className="alert-box" style={{ fontSize: 11.5, marginTop: 8 }}>
+            {swapError}
+          </div>
+        )}
         {trip.waypoints.length > 0 && (
           <div className="stack" style={{ gap: 5, marginTop: 8 }}>
             <div className="row-between" style={{ fontSize: 11 }}>
@@ -438,6 +532,7 @@ export function PreviewScreen({
         destination={trip.destination}
         waypoints={trip.waypoints}
         trafficColorRoute
+        showRouteEtaBubbles
         height={240}
       />
 
@@ -585,9 +680,14 @@ export function PreviewScreen({
                   </strong>
                   {isWinner && <span className="pill pill-majority">선택됨</span>}
                 </div>
-                <span className="tabular" style={{ fontWeight: 800, fontSize: 16 }}>
-                  {formatDurationKo(route.summary.totalDurationSec)}
-                </span>
+                <div style={{ textAlign: 'right' }}>
+                  <div className="tabular" style={{ fontWeight: 800, fontSize: 16, lineHeight: 1.15 }}>
+                    {formatDurationKo(route.summary.totalDurationSec)}
+                  </div>
+                  <div className="muted tabular" style={{ fontSize: 11, marginTop: 2 }}>
+                    {formatArrivalClockKo(route.summary.totalDurationSec)} 도착
+                  </div>
+                </div>
               </div>
               <div className="row-between muted tabular" style={{ fontSize: 12, marginTop: 6, flexWrap: 'wrap', gap: 4 }}>
                 <span>
@@ -763,29 +863,34 @@ export function PreviewScreen({
         />
       </div>
 
-      <div className="stack" style={{ gap: 8, marginTop: 4 }}>
+      </div>
+
+      <div className="preview-sticky-cta">
         <button
           type="button"
           className="btn btn-primary"
           disabled={routes.length === 0}
           onClick={() => onStartDrive('sim')}
+          style={{ flex: '0 0 auto', padding: '0 14px', minHeight: 46, whiteSpace: 'nowrap' }}
         >
-          <PlayCircle size={18} /> 모의 주행 시뮬레이터 시작
+          <PlayCircle size={17} /> 시뮬
         </button>
         <button
           type="button"
           className="btn btn-success"
           disabled={routes.length === 0}
           onClick={() => onStartDrive('gps')}
+          style={{ flex: 1, minHeight: 46, whiteSpace: 'nowrap' }}
         >
-          <Navigation size={18} /> 실제 주행 시작 (GPS)
+          <Navigation size={17} /> 안내 시작 (GPS)
+          {winningRoute ? ` · ${formatDurationKo(winningRoute.summary.totalDurationSec)}` : ''}
         </button>
       </div>
 
       <TurnListSheet
         open={turnListOpen}
         route={winningRoute}
-        destinationName={trip.destinationName}
+        destinationName={destDisplayName}
         onClose={() => setTurnListOpen(false)}
       />
     </div>

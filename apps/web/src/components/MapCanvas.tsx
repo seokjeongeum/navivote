@@ -3,6 +3,7 @@ import {
   buildTrafficColoredSegments,
   computeDynamicDriveZoom,
   haversineDistanceM,
+  PROVIDER_LABEL_KO,
   resamplePolylineForward,
   signedAngleDiffDeg,
   snapPointToPolyline,
@@ -18,7 +19,7 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { Layers, RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { energyProfiler } from '../services/energyProfiler';
-import { PROVIDER_COLOR } from '../services/format';
+import { formatDurationKo, PROVIDER_COLOR } from '../services/format';
 
 // Explicitly configure worker URL so Vite dev & production builds resolve the MapLibre v6 worker cleanly
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
@@ -55,6 +56,7 @@ interface MapCanvasProps {
   badgeTopOffsetPx?: number;
   theme?: 'day' | 'night';
   hideMapBadge?: boolean;
+  showRouteEtaBubbles?: boolean;
 }
 
 const DEFAULT_CENTER: LatLng = { lat: 37.49795, lng: 127.02763 };
@@ -681,6 +683,7 @@ export function MapCanvas(props: MapCanvasProps) {
     badgeTopOffsetPx = 338,
     theme = 'night',
     hideMapBadge = false,
+    showRouteEtaBubbles = false,
   } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1356,8 +1359,16 @@ export function MapCanvas(props: MapCanvasProps) {
       .slice(0, 14)
       .map((a) => `${a.id}:${a.type}:${a.speedLimitKmh}`)
       .join('|');
-    return `${wpPart}#${safePart}`;
-  }, [waypoints, safetyAlerts]);
+    const bubblePart = showRouteEtaBubbles
+      ? routes
+          .map(
+            (r) =>
+              `${r.provider}:${Math.round(r.summary.totalDurationSec)}:${r.provider === winningProvider ? 1 : 0}:${r.polyline.length}`,
+          )
+          .join(',')
+      : '';
+    return `${wpPart}#${safePart}#${bubblePart}`;
+  }, [waypoints, safetyAlerts, showRouteEtaBubbles, routes, winningProvider]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1391,7 +1402,35 @@ export function MapCanvas(props: MapCanvasProps) {
       );
     });
 
-    const createdCount = waypoints.length + cappedAlerts.length;
+    let bubbleCount = 0;
+    if (showRouteEtaBubbles && routes.length > 0) {
+      const fractions = [0.28, 0.52, 0.74];
+      routes.forEach((route, idx) => {
+        if (route.polyline.length < 2) return;
+        const frac = fractions[idx % fractions.length];
+        const ptIdx = Math.max(
+          0,
+          Math.min(route.polyline.length - 1, Math.floor((route.polyline.length - 1) * frac)),
+        );
+        const pt = route.polyline[ptIdx];
+        const isWin = route.provider === winningProvider;
+        const color = PROVIDER_COLOR[route.provider];
+        const label = `${PROVIDER_LABEL_KO[route.provider]} ${formatDurationKo(route.summary.totalDurationSec)}`;
+        const el = document.createElement('div');
+        el.className = `route-eta-bubble${isWin ? ' winner' : ''}`;
+        el.style.borderColor = color;
+        el.style.color = isWin ? '#f8fafc' : '#e2e8f0';
+        el.textContent = label;
+        dynamicMarkersRef.current.push(
+          new maplibregl.Marker({ element: el, anchor: 'center' })
+            .setLngLat([pt.lng, pt.lat])
+            .addTo(map),
+        );
+        bubbleCount += 1;
+      });
+    }
+
+    const createdCount = waypoints.length + cappedAlerts.length + bubbleCount;
     if (createdCount > 0) {
       energyProfiler.recordDomMarkerCreate(createdCount);
     }

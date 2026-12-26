@@ -163,6 +163,20 @@ export function VoterBadges({ vote, errors, compact = false }: VoterBadgesProps)
                   >
                     {maneuverToKo(opt.maneuver)}
                   </div>
+                  <div
+                    className="muted tabular"
+                    style={{
+                      fontSize: 10.5,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {opt.distanceToTurnM >= 1000
+                      ? `${(opt.distanceToTurnM / 1000).toFixed(1)}km`
+                      : `${Math.round(opt.distanceToTurnM)}m`}
+                    {opt.roadName ? ` · ${opt.roadName}` : ''}
+                  </div>
                   <div className="row-between" style={{ gap: 4 }}>
                     <span className="tabular muted" style={{ fontSize: 11 }}>
                       {formatDurationKo(opt.remainingDurationSec)}
