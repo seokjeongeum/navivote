@@ -5,9 +5,24 @@ import {
   resolveAutoDayNight,
   type ProviderId,
 } from '@navivote/consensus';
-import { Activity, ArrowDown, ArrowUp, BellRing, KeyRound, RefreshCw, Sparkles, Volume2 } from 'lucide-react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  BellRing,
+  CalendarClock,
+  Check,
+  Copy,
+  KeyRound,
+  RefreshCw,
+  Smartphone,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { PROVIDER_COLOR } from '../services/format';
+import { scheduleIosResignReminder } from '../services/platform';
+import { getResignStatus, markResignedNow, type ResignStatus } from '../services/resignTracker';
 import { playTurnChime } from '../services/soundEffects';
 import { speakKo } from '../services/speech';
 import {
@@ -36,6 +51,9 @@ export function SettingsScreen({
 }: SettingsScreenProps) {
   const buildInfo = getAppBuildInfo();
   const [releaseStatus, setReleaseStatus] = useState<ReleaseVersionStatus | null>(null);
+  const [resignStatus, setResignStatus] = useState<ResignStatus>(() => getResignStatus());
+  const [resignNote, setResignNote] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -46,6 +64,27 @@ export function SettingsScreen({
       active = false;
     };
   }, []);
+
+  const handleCopyAutoUrl = async (key: string, url: string) => {
+    try {
+      await navigator.clipboard?.writeText(url);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      setCopiedKey(null);
+    }
+  };
+
+  const handleMarkResigned = async () => {
+    const updated = markResignedNow();
+    setResignStatus(updated);
+    const notif = await scheduleIosResignReminder(6 * 86400);
+    setResignNote(
+      notif.scheduled
+        ? '재서명 시각이 기록되었으며 D+6 로컬 알림이 예약되었습니다.'
+        : '재서명 시각이 기록되었습니다 (웹/비권한 환경: 앱 내 배너로 안내).',
+    );
+  };
 
   const movePriority = (idx: number, delta: -1 | 1) => {
     const nextIdx = idx + delta;
@@ -350,6 +389,103 @@ export function SettingsScreen({
         <div className="muted" style={{ fontSize: 11 }}>
           외부 Fastify 서버에 연결할 때만 예: <code>http://192.168.0.10:8787</code> 입력
         </div>
+      </div>
+
+      <div className="card stack">
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Smartphone size={13} color="#38bdf8" />
+            차량 블루투스 자동 실행 (iOS 단축어 · Android)
+          </p>
+        </div>
+        <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+          iOS CarPlay(유료 개발자 승인 필요) 대신 <strong>iOS 단축어 → 자동화 → 차량 블루투스 연결 시 URL 열기</strong>로 무료 자동 실행을 설정하세요.
+        </div>
+        <div className="stack" style={{ gap: 6 }}>
+          {[
+            { key: 'home', label: '귀가 자동 시작', url: 'https://navivote.vercel.app/?auto=home' },
+            { key: 'work', label: '출근 자동 시작', url: 'https://navivote.vercel.app/?auto=work' },
+            { key: 'safety', label: '안전주행 자동 시작', url: 'https://navivote.vercel.app/?auto=safety' },
+          ].map((item) => (
+            <div
+              key={item.key}
+              className="row-between"
+              style={{
+                background: '#0b1222',
+                border: '1px solid var(--border)',
+                borderRadius: 9,
+                padding: '6px 10px',
+                gap: 8,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>{item.label}</div>
+                <div
+                  className="muted tabular"
+                  style={{
+                    fontSize: 10.5,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {item.url}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ minHeight: 28, padding: '0 8px', flexShrink: 0 }}
+                onClick={() => void handleCopyAutoUrl(item.key, item.url)}
+              >
+                {copiedKey === item.key ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
+                {copiedKey === item.key ? '복사됨' : '복사'}
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="card stack">
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 5 }}>
+            <CalendarClock size={13} color="#f59e0b" />
+            iOS 무료 Apple ID 7일 재서명 관리
+          </p>
+          <span
+            className={`pill tabular ${
+              resignStatus.level === 'expired'
+                ? 'pill-error'
+                : resignStatus.level === 'urgent_d6' || resignStatus.level === 'warn_d5'
+                  ? 'pill-tie'
+                  : 'pill-unanimous'
+            }`}
+            style={{ fontSize: 10.5 }}
+          >
+            {resignStatus.badgeTextKo}
+          </span>
+        </div>
+        <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+          앱 빌드 변경 시 자동으로 D-7로 초기화됩니다. SideStore/Sideloadly로 재서명한 직후 아래 버튼을 누르면 D+6 로컬 알림이 예약됩니다.
+        </div>
+        <div className="row" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            style={{ flex: 1 }}
+            onClick={() => void handleMarkResigned()}
+          >
+            재서명 완료 기록 (D-7 리셋)
+          </button>
+          <a href="/ios" className="btn btn-sm" style={{ textDecoration: 'none' }}>
+            /ios 허브
+          </a>
+        </div>
+        {resignNote && (
+          <div className="alert-box alert-info" style={{ fontSize: 11, padding: '6px 8px' }}>
+            {resignNote}
+          </div>
+        )}
       </div>
     </div>
   );

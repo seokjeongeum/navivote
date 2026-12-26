@@ -12,6 +12,7 @@ import {
 } from '@navivote/consensus';
 import { metric } from '@vercel/functions';
 import type { FastifyInstance } from 'fastify';
+import type { ProviderCircuitBreaker } from '../circuitBreaker';
 import type { AppConfig } from '../config';
 import { resolveMockScenario } from '../mock/scenarios';
 import { toProviderError } from '../providers/http';
@@ -60,6 +61,7 @@ export function registerConsensusRoute(
   app: FastifyInstance,
   config: AppConfig,
   quotaManager: QuotaAndCacheManager,
+  circuitBreaker?: ProviderCircuitBreaker,
 ): void {
   app.post<{ Body: ConsensusRequestBody }>('/api/routes/consensus', async (request, reply) => {
     const startedAt = performance.now();
@@ -135,6 +137,16 @@ export function registerConsensusRoute(
             cacheHits.push(provider);
             return cached;
           }
+          if (circuitBreaker) {
+            const gate = circuitBreaker.canAttempt(provider, timestamp);
+            if (!gate.allowed) {
+              throw {
+                provider,
+                code: 'CIRCUIT_OPEN',
+                message: gate.messageKo ?? `${provider.toUpperCase()} 서킷 차단 중`,
+              } as ProviderError;
+            }
+          }
           quotaManager.recordOutboundCall(provider, timestamp);
         }
 
@@ -155,6 +167,9 @@ export function registerConsensusRoute(
       settled.forEach((result, idx) => {
         const provider = ALL_PROVIDERS[idx];
         if (result.status === 'fulfilled') {
+          if (!cacheHitSet.has(provider)) {
+            circuitBreaker?.recordSuccess(provider, timestamp);
+          }
           routes.push(result.value);
           metric('navivote.provider.call', 1, {
             provider,
@@ -170,10 +185,18 @@ export function registerConsensusRoute(
             'message' in reason
               ? (reason as ProviderError)
               : toProviderError(provider, reason);
+          if (providerErr.code !== 'CIRCUIT_OPEN') {
+            circuitBreaker?.recordFailure(provider, providerErr.code, providerErr.message, timestamp);
+          }
           errors.push(providerErr);
           metric('navivote.provider.call', 1, {
             provider,
-            outcome: providerErr.code === 'MISSING_KEY' ? 'missing_key' : 'error',
+            outcome:
+              providerErr.code === 'MISSING_KEY'
+                ? 'missing_key'
+                : providerErr.code === 'CIRCUIT_OPEN'
+                  ? 'circuit_open'
+                  : 'error',
           });
         }
       });

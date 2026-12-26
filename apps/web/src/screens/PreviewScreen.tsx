@@ -1,4 +1,5 @@
 import {
+  optimizeWaypointOrder,
   PROVIDER_LABEL_KO,
   summarizeRouteTraffic,
   type RoutePreference,
@@ -12,6 +13,7 @@ import {
   MapPin,
   Navigation,
   PlayCircle,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react';
@@ -147,6 +149,21 @@ export function PreviewScreen({
     void handleUpdateWaypoints(trip.waypoints.filter((_, i) => i !== idx));
   };
 
+  const handleOptimizeWaypoints = () => {
+    if (trip.waypoints.length < 2) return;
+    const result = optimizeWaypointOrder(trip.origin, trip.destination, trip.waypoints);
+    if (!result.changed) {
+      setOptNotice('이미 최적 경유지 순서입니다.');
+      window.setTimeout(() => setOptNotice(null), 2600);
+      return;
+    }
+    setOptNotice(`경유지 최적화 완료 (직선 약 ${(result.savedDistanceM / 1000).toFixed(1)}km 단축)`);
+    window.setTimeout(() => setOptNotice(null), 3500);
+    void handleUpdateWaypoints(result.ordered);
+  };
+
+  const [optNotice, setOptNotice] = useState<string | null>(null);
+
   const handleBatchCompare = async () => {
     setBatchComparing(true);
     try {
@@ -230,7 +247,23 @@ export function PreviewScreen({
                 경유지 순서 편집 ({trip.waypoints.length}/3)
                 {updatingWaypoints ? ' · 재탐색 중…' : ''}
               </span>
+              {trip.waypoints.length >= 2 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={updatingWaypoints}
+                  onClick={handleOptimizeWaypoints}
+                  style={{ minHeight: 24, padding: '0 8px', fontSize: 10.5 }}
+                >
+                  <Sparkles size={11} color="#34d399" /> 최적 순서 정렬
+                </button>
+              )}
             </div>
+            {optNotice && (
+              <div className="pill pill-unanimous" style={{ alignSelf: 'flex-start', fontSize: 10.5 }}>
+                {optNotice}
+              </div>
+            )}
             <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>
               {trip.waypoints.map((wp, idx) => (
                 <span

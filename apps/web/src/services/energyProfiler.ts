@@ -69,6 +69,7 @@ export interface EnergySnapshot {
     suspendCount: number;
   };
   wakeLockActive: boolean;
+  thermalGuardActive: boolean;
   frameProbe: EnergyFrameProbe | null;
   energyScore: number;
   grade: EnergyLoadGrade;
@@ -157,7 +158,12 @@ class EnergyProfiler {
   private audioAwakeAccumMs = 0;
   private audioSuspendCount = 0;
   private wakeLockActive = false;
+  private thermalGuardActive = false;
   private frameProbe: EnergyFrameProbe | null = null;
+
+  public setThermalGuardActive(active: boolean): void {
+    this.thermalGuardActive = active;
+  }
 
   public recordStyleMutation(count = 1, phase: 'init' | 'runtime' = 'runtime'): void {
     if (phase === 'init') {
@@ -314,6 +320,7 @@ class EnergyProfiler {
         suspendCount: this.audioSuspendCount,
       },
       wakeLockActive: this.wakeLockActive,
+      thermalGuardActive: this.thermalGuardActive,
       frameProbe: this.frameProbe ? { ...this.frameProbe } : null,
     };
 

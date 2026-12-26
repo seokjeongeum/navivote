@@ -115,6 +115,8 @@ jobs:
             echo "$XMLTREE" | grep -B 4 -A 6 "NaviVoteLaneAccessibilityService" | grep -qE "exported.*(true|0xffffffff)"
             echo "$XMLTREE" | grep -q "NaviVoteLocationForegroundService"
             echo "$XMLTREE" | grep -q "FOREGROUND_SERVICE_LOCATION"
+            echo "$XMLTREE" | grep -q "NaviVoteCarAppService"
+            echo "$XMLTREE" | grep -q "com.google.android.gms.car.application"
             if [[ "$APK" == *"app-release.apk" ]]; then
               if echo "$XMLTREE" | grep -q "android:debuggable.*=true"; then
                 echo "ERROR: app-release.apk must not be debuggable"

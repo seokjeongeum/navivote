@@ -7,6 +7,7 @@ import {
   haversineDistanceM,
   interpolateAlongPolyline,
   NavigationTracker,
+  parseKoreanDriveCommand,
   PROVIDER_LABEL_KO,
   resolveAutoDayNight,
   signedAngleDiffDeg,
@@ -31,6 +32,8 @@ import {
   ExternalLink,
   Fuel,
   ListOrdered,
+  Mic,
+  MicOff,
   Moon,
   Pin,
   Radio,
@@ -85,6 +88,8 @@ import {
   TurnSpeechAnnouncer,
   unlockSpeechKo,
 } from '../services/speech';
+import { saveLastActiveTrip } from '../services/storage';
+import { isVoiceSearchSupported, startKoreanVoiceSearch } from '../services/voiceSearch';
 import { useScreenWakeLock } from '../services/wakeLock';
 import type {
   AppSettings,
@@ -101,6 +106,8 @@ interface DriveHudScreenProps {
   settings: AppSettings;
   capturedLaneObservations: ProviderLaneObservation[];
   isDestinationFavorite: boolean;
+  deepLinkAction?: { action: 'revote' | 'end'; nonce: number } | null;
+  onSwitchToFavorite?: (slot: 'home' | 'work') => void;
   onToggleTts: () => void;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onChangePreference: (pref: RoutePreference) => void;
@@ -161,6 +168,8 @@ export function DriveHudScreen({
   settings,
   capturedLaneObservations,
   isDestinationFavorite,
+  deepLinkAction,
+  onSwitchToFavorite,
   onToggleTts,
   onChangeThemeMode,
   onChangePreference,
@@ -189,7 +198,7 @@ export function DriveHudScreen({
   const lastOverspeedBeepRef = useRef(0);
   const arrivedTriggeredRef = useRef(false);
 
-  // Phase 17: Drive History & Tunnel Dead-Reckoning refs
+  // Phase 17/18: Drive History, Tunnel Dead-Reckoning, Offline & Thermal Guard refs
   const historySavedRef = useRef(false);
   const drivenDistanceMRef = useRef(0);
   const prevTickPosRef = useRef<LatLng | null>(trip.origin);
@@ -198,6 +207,13 @@ export function DriveHudScreen({
   const providerAgreesRef = useRef<Record<ProviderId, number>>({ tmap: 0, naver: 0, kakao: 0 });
   const lastGoodFixRef = useRef<{ progressM: number; speedKmh: number; atMs: number } | null>(null);
   const simTunnelElapsedSecRef = useRef(0);
+  const stopVoiceCmdRef = useRef<(() => void) | null>(null);
+  const thermalGuardRef = useRef(false);
+
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false,
+  );
+  const [listeningCmd, setListeningCmd] = useState(false);
 
   const [routes, setRoutes] = useState<NormalizedRoute[]>(trip.consensus.routes);
   const [waypoints, setWaypoints] = useState<WaypointInput[]>(trip.waypoints);
@@ -396,15 +412,19 @@ export function DriveHudScreen({
     return () => window.clearInterval(id);
   }, [driveMode]);
 
-  // Coalesce reverse geocode + nearby safety alerts into ONE 5G/LTE radio burst (60s & 500m)
+  // Coalesce reverse geocode + nearby safety alerts into ONE 5G/LTE radio burst (60s/500m, or 120s/1000m under auto highway thermal guard)
   const maybeRefreshDongAndSafety = useCallback(async (pt: LatLng, force = false) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const now = Date.now();
     const prev = lastContextFetchRef.current;
     const moved = prev.pt ? haversineDistanceM(prev.pt, pt) : Infinity;
-    if (
-      !force &&
-      (now - prev.at < COALESCED_CONTEXT_REFRESH_MS || moved < COALESCED_CONTEXT_MIN_MOVE_M)
-    ) {
+    const minMs = thermalGuardRef.current
+      ? COALESCED_CONTEXT_REFRESH_MS * 2
+      : COALESCED_CONTEXT_REFRESH_MS;
+    const minMoveM = thermalGuardRef.current
+      ? COALESCED_CONTEXT_MIN_MOVE_M * 2
+      : COALESCED_CONTEXT_MIN_MOVE_M;
+    if (!force && (now - prev.at < minMs || moved < minMoveM)) {
       return;
     }
 
@@ -492,6 +512,11 @@ export function DriveHudScreen({
       },
     ) => {
       if (inFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsOffline(true);
+        setHudNotice('오프라인 상태 — 저장된 경로로 안내를 계속합니다');
+        return;
+      }
       inFlightRef.current = true;
       setLoading(true);
       setLastTrigger(trigger);
@@ -533,6 +558,12 @@ export function DriveHudScreen({
         setQuotaWarnings(res.quota?.warnings ?? []);
         setVote(nextVote);
         setCooldownMs(0);
+        saveLastActiveTrip({
+          ...trip,
+          waypoints: nextWaypoints,
+          preference: nextPref,
+          consensus: res,
+        });
 
         const curPinned = pinnedProviderRef.current;
         let pinRevertNotice: string | null = null;
@@ -996,6 +1027,87 @@ export function DriveHudScreen({
     setHudNotice(`${PROVIDER_LABEL_KO[provider]} 경로로 임시 고정됨 (오류 시 자동 복귀)`);
   };
 
+  // Online/offline tracking + automatic single re-vote on reconnect
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOffline = () => {
+      setIsOffline(true);
+      setHudNotice('네트워크 연결 끊김 — 저장된 경로로 안내를 유지합니다');
+    };
+    const onOnline = () => {
+      setIsOffline(false);
+      setHudNotice('네트워크 복구 — 경로를 재확인합니다');
+      void reQueryConsensus('MANUAL', { customNotice: '네트워크 복구 — 최신 교통 정보 반영 완료' });
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+      stopVoiceCmdRef.current?.();
+    };
+  }, [reQueryConsensus]);
+
+  // Execute iOS Live Activity Link actions (navivote://drive?action=revote|end)
+  const lastDeepLinkNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!deepLinkAction || lastDeepLinkNonceRef.current === deepLinkAction.nonce) return;
+    lastDeepLinkNonceRef.current = deepLinkAction.nonce;
+    if (deepLinkAction.action === 'revote') {
+      void reQueryConsensus('MANUAL', { customNotice: 'Live Activity — 재투표 완료' });
+    } else if (deepLinkAction.action === 'end') {
+      handleExitDrive();
+    }
+  }, [deepLinkAction, handleExitDrive, reQueryConsensus]);
+
+  const handleToggleVoiceCommand = () => {
+    if (listeningCmd) {
+      stopVoiceCmdRef.current?.();
+      stopVoiceCmdRef.current = null;
+      setListeningCmd(false);
+      return;
+    }
+    if (!isVoiceSearchSupported()) {
+      setHudNotice('이 브라우저는 음성 명령을 지원하지 않습니다.');
+      return;
+    }
+    setListeningCmd(true);
+    setHudNotice('듣는 중… (재투표 · 주유소 · 음소거 · 집 · 회사 · 종료)');
+    stopVoiceCmdRef.current = startKoreanVoiceSearch({
+      onResult: (transcript) => {
+        const cmd = parseKoreanDriveCommand(transcript);
+        if (cmd.type === 'REVOTE') {
+          void reQueryConsensus('MANUAL', { customNotice: '음성 명령: 재투표 완료' });
+        } else if (cmd.type === 'NEARBY_FUEL') {
+          setNearbyOpen(true);
+          setHudNotice('음성 명령: 주변 주유소·충전소 검색');
+        } else if (cmd.type === 'MUTE_ON') {
+          if (settingsRef.current.ttsEnabled) onToggleTts();
+          setHudNotice('음성 명령: 음성 안내 꺼짐');
+        } else if (cmd.type === 'MUTE_OFF') {
+          if (!settingsRef.current.ttsEnabled) onToggleTts();
+          setHudNotice('음성 명령: 음성 안내 켜짐');
+        } else if (cmd.type === 'TOGGLE_MUTE') {
+          onToggleTts();
+          setHudNotice('음성 명령: 음성 안내 전환');
+        } else if (cmd.type === 'GO_HOME' && onSwitchToFavorite) {
+          onSwitchToFavorite('home');
+        } else if (cmd.type === 'GO_WORK' && onSwitchToFavorite) {
+          onSwitchToFavorite('work');
+        } else if (cmd.type === 'END_DRIVE') {
+          handleExitDrive();
+        } else {
+          setHudNotice(cmd.labelKo);
+        }
+      },
+      onError: (msg) => setHudNotice(msg),
+      onEnd: () => {
+        stopVoiceCmdRef.current = null;
+        setListeningCmd(false);
+      },
+    });
+  };
+
   // Only treat weak GPS as a tunnel dark-mode trigger when actually moving into/inside a tunnel
   const hasTunnelRoadContext = Boolean(
     effectiveVote.tunnelContext || /(터널|지하차도)/u.test(effectiveVote.roadName || ''),
@@ -1005,6 +1117,15 @@ export function DriveHudScreen({
     (lastMovingRef.current.speedKmh >= 15 && nowMs - lastMovingRef.current.atMs < 20_000);
   const inTunnel = simTunnel || (gpsTunnelOrWeak && recentlyMovingFast && hasTunnelRoadContext);
   const isWeakGpsOnly = gpsTunnelOrWeak && !inTunnel;
+
+  // Automatic highway straight-cruising thermal/battery guard (no Eco Mode toggle)
+  const thermalGuardActive =
+    speedKmh >= 70 && effectiveVote.distanceToTurnM >= 5000 && !inTunnel;
+  thermalGuardRef.current = thermalGuardActive;
+  useEffect(() => {
+    energyProfiler.setThermalGuardActive(thermalGuardActive);
+    return () => energyProfiler.setThermalGuardActive(false);
+  }, [thermalGuardActive]);
 
   // Real-GPS 1 Hz tunnel dead-reckoning when GPS goes stale/weak inside a tunnel (never calls onGpsTick)
   useEffect(() => {
@@ -1267,10 +1388,27 @@ export function DriveHudScreen({
             <Activity size={16} />
           </button>
         )}
+        <button
+          type="button"
+          className={`hud-fab ${listeningCmd ? 'active' : ''}`}
+          style={listeningCmd ? { background: '#dc2626', borderColor: '#fda4af' } : undefined}
+          onClick={handleToggleVoiceCommand}
+          aria-label={listeningCmd ? '음성 명령 듣기 중지' : '음성 명령 실행 (재투표·주유소·음소거·집·회사·종료)'}
+          title="음성 명령 (Push-to-Talk)"
+        >
+          {listeningCmd ? <MicOff size={15} /> : <Mic size={15} />}
+        </button>
       </div>
 
-      {/* Bottom dock: Tunnel pill + Dong pill + 3-provider Lane Bar + Simulator + Dock Card */}
+      {/* Bottom dock: Offline pill + Tunnel pill + Dong pill + 3-provider Lane Bar + Simulator + Dock Card */}
       <div className="hud-bottom-dock">
+        {isOffline && (
+          <div className="hud-offline-pill" role="status">
+            <WifiOff size={12} color="#fde68a" />
+            <span>오프라인 안내 중 · 저장 경로 사용</span>
+          </div>
+        )}
+
         {inTunnel && (
           <div className="hud-tunnel-pill" role="status">
             <Radio size={13} color="#f87171" />

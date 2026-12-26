@@ -213,4 +213,24 @@ Auth error -29004: This action could not be completed due to possible environmen
      docker run -d --restart always --name anisette-v3 -p 6969:6969 -v anisette-v3_data:/home/Alcoholic/.config/anisette-v3 dadoum/anisette-v3-server
      ```
 
+---
+
+## 차량 블루투스 자동 실행 (iOS 단축어) & Android Auto 개발자 모드 ($0 무료)
+
+### 1. iPhone — 블루투스 연결 시 자동 실행 (CarPlay 대체, 무료)
+Apple CarPlay 내비게이션 권한은 유료 개발자 계정($99/년)과 Apple 별도 승인이 필요하므로, 무료 계정에서는 **iOS 단축어 자동화**를 권장합니다:
+1. iPhone **단축어(Shortcuts)** 앱 → 하단 **자동화** → **`+`** → **Bluetooth** 선택
+2. 차량 오디오 기기 선택 → **연결됨** · **즉시 실행** 체크
+3. 동작 추가 → **URL 열기** → 아래 주소 중 하나 입력 (설정 화면에서 원탭 복사 가능):
+   - 귀가 자동 시작: `https://navivote.vercel.app/?auto=home`
+   - 출근 자동 시작: `https://navivote.vercel.app/?auto=work`
+   - 안전주행 자동 시작: `https://navivote.vercel.app/?auto=safety`
+
+### 2. Android — Android Auto 개발자 모드 테스트 (무료)
+1. 최신 `navivote-android-release-apk` 설치 후 휴대폰 **설정 → 연결된 기기 → Android Auto → 버전**을 10회 탭해 개발자 모드 활성화
+2. 우측 상단 **⋮ → 개발자 설정 → 알 수 없는 출처(Unknown sources)** 체크
+3. 차량 헤드유닛(또는 PC의 Android Auto Desktop Head Unit `DHU`) 연결 시 `NaviVoteCarAppService` (`NavigationTemplate`)가 실행되어 휴대폰의 3사 다수결 회전 안내를 실시간 미러링합니다.
+4. 주행 중 Android 15 알림 창에서도 다음 회전 거리·도로명과 **`안내종료`** 버튼이 표시됩니다.
+
+
 

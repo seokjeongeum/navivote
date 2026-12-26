@@ -7,5 +7,7 @@ export * from './safety';
 export * from './highway';
 export * from './deadReckoning';
 export * from './trafficSummary';
+export * from './voiceCommands';
+export * from './waypointOptimizer';
 export * from './voter';
 export * from './tracker';

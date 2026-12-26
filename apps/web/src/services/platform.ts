@@ -647,3 +647,27 @@ export async function pullLatestIosReplayKitObservation(): Promise<ProviderLaneO
     return null;
   }
 }
+
+export async function scheduleIosResignReminder(delaySeconds = 6 * 86400): Promise<{
+  scheduled: boolean;
+  reason?: string;
+}> {
+  if (!isNativeRuntime() || getRuntimePlatform() !== 'ios') {
+    return { scheduled: false, reason: 'IOS_ONLY' };
+  }
+  try {
+    return await NaviVoteBackgroundLocation.scheduleResignReminder({ delaySeconds });
+  } catch {
+    return { scheduled: false, reason: 'UNAVAILABLE' };
+  }
+}
+
+export async function cancelIosResignReminder(): Promise<boolean> {
+  if (!isNativeRuntime() || getRuntimePlatform() !== 'ios') return false;
+  try {
+    const res = await NaviVoteBackgroundLocation.cancelResignReminder();
+    return res.cancelled;
+  } catch {
+    return false;
+  }
+}

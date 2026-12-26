@@ -2,10 +2,12 @@ import cors from '@fastify/cors';
 import { metric } from '@vercel/functions';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { pathToFileURL } from 'node:url';
+import { ProviderCircuitBreaker } from './circuitBreaker';
 import { loadConfig, type AppConfig } from './config';
 import { QuotaAndCacheManager } from './quota';
 import { extractClientIp, SlidingWindowRateLimiter } from './rateLimit';
 import { registerConsensusRoute } from './routes/consensus';
+import { registerDiagnosticsRoute } from './routes/diagnostics';
 import { registerHealthRoute } from './routes/health';
 import { registerPlacesRoute } from './routes/places';
 import { registerSafetyRoute } from './routes/safety';
@@ -20,6 +22,7 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<Fastif
     },
     cacheTtlMs: config.routeCacheTtlMs,
   });
+  const circuitBreaker = new ProviderCircuitBreaker();
   const rateLimiter = new SlidingWindowRateLimiter();
 
   await app.register(cors, {
@@ -84,9 +87,10 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<Fastif
   });
 
   registerHealthRoute(app, config, quotaManager);
+  registerDiagnosticsRoute(app, config, quotaManager, circuitBreaker);
   registerPlacesRoute(app, config);
   registerSafetyRoute(app, config);
-  registerConsensusRoute(app, config, quotaManager);
+  registerConsensusRoute(app, config, quotaManager, circuitBreaker);
 
   return app;
 }

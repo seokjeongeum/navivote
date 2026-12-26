@@ -10,7 +10,8 @@ import { DriveHudScreen } from './screens/DriveHudScreen';
 import { PreviewScreen } from './screens/PreviewScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { fetchHealth, requestConsensus } from './services/apiClient';
-import { subscribeNativeLaneObservations } from './services/platform';
+import { parseLaunchUrl, readInitialAutoLaunch, type AutoLaunchTarget } from './services/autoLaunch';
+import { isNativeRuntime, subscribeNativeLaneObservations } from './services/platform';
 import {
   appendDriveHistory,
   appendVoteLog,
@@ -21,12 +22,14 @@ import {
   isFavoriteRegistered,
   loadDriveHistory,
   loadFavorites,
+  loadLastActiveTrip,
   loadRecents,
   loadSettings,
   loadVoteLog,
   pushRecent,
   removeRecent,
   saveFavorites,
+  saveLastActiveTrip,
   saveSettings,
 } from './services/storage';
 import type {
@@ -74,9 +77,15 @@ export function App() {
 
   const [tab, setTab] = useState<TabId>('search');
   const [diagReturnTab, setDiagReturnTab] = useState<TabId>('settings');
-  const [tripPlan, setTripPlan] = useState<TripPlan | null>(null);
+  const [tripPlan, setTripPlan] = useState<TripPlan | null>(() => loadLastActiveTrip());
   const [capturedLaneObservations, setCapturedLaneObservations] = useState<ProviderLaneObservation[]>([]);
   const [activeDriveMode, setActiveDriveMode] = useState<DriveMode | null>(null);
+  const [pendingAutoLaunch] = useState<AutoLaunchTarget | null>(() => readInitialAutoLaunch().target);
+  const autoLaunchDoneRef = useRef(false);
+  const [deepLinkActionNonce, setDeepLinkActionNonce] = useState<{
+    action: 'revote' | 'end';
+    nonce: number;
+  } | null>(null);
   const [safetyDrive, setSafetyDrive] = useState<{
     mode: DriveMode;
     initialLocation: LatLng;
@@ -165,7 +174,7 @@ export function App() {
           location: dest.location,
         }),
       );
-      setTripPlan({
+      const nextTrip: TripPlan = {
         originName,
         destinationName: dest.name,
         origin,
@@ -174,7 +183,9 @@ export function App() {
         preference: settings.preference,
         scenarioId: dest.scenarioId,
         consensus,
-      });
+      };
+      saveLastActiveTrip(nextTrip);
+      setTripPlan(nextTrip);
       setSafetyDrive(null);
       setActiveDriveMode(null);
       setTab('drive');
@@ -188,6 +199,80 @@ export function App() {
       setLoadingRoute(false);
     }
   };
+
+  // Auto-launch from Bluetooth / iOS Shortcuts URL (?auto=home|work|safety)
+  useEffect(() => {
+    if (!pendingAutoLaunch || autoLaunchDoneRef.current) return;
+    if (pendingAutoLaunch === 'safety') {
+      autoLaunchDoneRef.current = true;
+      setSafetyDrive({
+        mode: 'gps',
+        initialLocation: { lat: 37.49795, lng: 127.02763 },
+      });
+      return;
+    }
+    if (!health) return;
+    autoLaunchDoneRef.current = true;
+    const fav = favorites.find(
+      (f) => f.slot === pendingAutoLaunch && isFavoriteRegistered(f) && f.location !== null,
+    );
+    if (!fav || !fav.location) {
+      setRouteError(
+        pendingAutoLaunch === 'home'
+          ? '자동 실행(집): 먼저 "집" 즐겨찾기를 등록해 주세요.'
+          : '자동 실행(회사): 먼저 "회사" 즐겨찾기를 등록해 주세요.',
+      );
+      setTab('search');
+      return;
+    }
+    void handleSelectDestination({
+      name: fav.name,
+      address: fav.address,
+      location: fav.location,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingAutoLaunch, health, favorites]);
+
+  // Listen for native Live Activity Link deep links (navivote://drive?action=revote|end)
+  useEffect(() => {
+    if (!isNativeRuntime()) return;
+    const cap = (window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          App?: {
+            addListener?: (
+              name: string,
+              cb: (ev: { url?: string }) => void,
+            ) => Promise<{ remove: () => Promise<void> }>;
+          };
+        };
+      };
+    }).Capacitor;
+    const appPlugin = cap?.Plugins?.App;
+    if (!appPlugin?.addListener) return;
+    let disposed = false;
+    let removeFn: (() => Promise<void>) | null = null;
+    void appPlugin
+      .addListener('appUrlOpen', (ev) => {
+        if (disposed || !ev?.url) return;
+        const parsed = parseLaunchUrl(ev.url);
+        if (parsed.action === 'revote' || parsed.action === 'end') {
+          setDeepLinkActionNonce({ action: parsed.action, nonce: Date.now() });
+        }
+      })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove().catch(() => {});
+        } else {
+          removeFn = () => handle.remove();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (removeFn) void removeFn().catch(() => {});
+    };
+  }, []);
 
   const handleSafetySelectDestination = (place: PlaceCandidate) => {
     const start = safetyDrive?.initialLocation ?? { lat: 37.174961, lng: 127.133409 };
@@ -303,6 +388,7 @@ export function App() {
           isDestinationFavorite={isTripDestFavorite}
           onToggleDestinationFavorite={handleToggleTripDestFavorite}
           onUpdateTripPlan={(next) => {
+            saveLastActiveTrip(next);
             setTripPlan(next);
             updateSettings({ preference: next.preference });
           }}
@@ -318,6 +404,18 @@ export function App() {
           settings={settings}
           capturedLaneObservations={capturedLaneObservations}
           isDestinationFavorite={isTripDestFavorite}
+          deepLinkAction={deepLinkActionNonce}
+          onSwitchToFavorite={(slot) => {
+            const fav = favorites.find(
+              (f) => f.slot === slot && isFavoriteRegistered(f) && f.location !== null,
+            );
+            if (!fav || !fav.location) return;
+            void handleSelectDestination({
+              name: fav.name,
+              address: fav.address,
+              location: fav.location,
+            });
+          }}
           onToggleTts={() => updateSettings({ ttsEnabled: !settings.ttsEnabled })}
           onChangeThemeMode={(themeMode) => updateSettings({ themeMode })}
           onChangePreference={(preference) => updateSettings({ preference })}

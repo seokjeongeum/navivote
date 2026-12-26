@@ -231,7 +231,14 @@ export interface NormalizedRoute {
 
 export interface ProviderError {
   provider: ProviderId;
-  code: 'MISSING_KEY' | 'TIMEOUT' | 'HTTP_ERROR' | 'NO_ROUTE' | 'FORCED_OUTAGE' | 'INVALID_RESPONSE';
+  code:
+    | 'MISSING_KEY'
+    | 'TIMEOUT'
+    | 'HTTP_ERROR'
+    | 'NO_ROUTE'
+    | 'FORCED_OUTAGE'
+    | 'CIRCUIT_OPEN'
+    | 'INVALID_RESPONSE';
   message: string;
 }
 

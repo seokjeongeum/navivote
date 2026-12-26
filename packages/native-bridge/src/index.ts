@@ -121,6 +121,12 @@ export interface NaviVoteBackgroundLocationPlugin {
     reason?: string;
   }>;
   stopTracking(): Promise<{ stopped: boolean }>;
+  scheduleResignReminder(options?: {
+    delaySeconds?: number;
+    title?: string;
+    body?: string;
+  }): Promise<{ scheduled: boolean; delaySeconds?: number; reason?: string }>;
+  cancelResignReminder(): Promise<{ cancelled: boolean }>;
   addListener(
     eventName: 'locationUpdate',
     listenerFunc: (event: BackgroundLocationUpdateEvent) => void,
@@ -284,6 +290,18 @@ class NaviVoteBackgroundLocationWeb implements NaviVoteBackgroundLocationPlugin 
 
   async stopTracking(): Promise<{ stopped: boolean }> {
     return { stopped: false };
+  }
+
+  async scheduleResignReminder(): Promise<{
+    scheduled: boolean;
+    delaySeconds?: number;
+    reason?: string;
+  }> {
+    return { scheduled: false, reason: 'WEB_FALLBACK' };
+  }
+
+  async cancelResignReminder(): Promise<{ cancelled: boolean }> {
+    return { cancelled: false };
   }
 
   async addListener(): Promise<PluginListenerHandle> {

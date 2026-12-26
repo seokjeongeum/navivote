@@ -7,6 +7,7 @@ import type {
   FavoriteEtaSnapshot,
   FavoritePlace,
   RecentPlace,
+  TripPlan,
   VoteLogEntry,
 } from '../types/app';
 
@@ -17,6 +18,7 @@ const KEYS = {
   voteLog: 'navivote:vote-log:v1',
   driveHistory: 'navivote:drive-history:v1',
   favoriteEtaCache: 'navivote:fav-eta-cache:v1',
+  lastActiveTrip: 'navivote:last-trip:v1',
   diagChecklist: 'navivote:diag-checklist:v1',
 } as const;
 
@@ -308,4 +310,23 @@ export function saveFavoriteEtaCache(
     pruned[k] = v;
   }
   safeWrite(KEYS.favoriteEtaCache, pruned);
+}
+
+export function saveLastActiveTrip(trip: TripPlan): void {
+  safeWrite(KEYS.lastActiveTrip, trip);
+}
+
+export function loadLastActiveTrip(): TripPlan | null {
+  const saved = safeRead<TripPlan | null>(KEYS.lastActiveTrip, null);
+  if (!saved || !saved.consensus || !saved.origin || !saved.destination) return null;
+  return saved;
+}
+
+export function clearLastActiveTrip(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(KEYS.lastActiveTrip);
+  } catch {
+    // Ignore storage error
+  }
 }

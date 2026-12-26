@@ -2133,6 +2133,10 @@ select {
     padding-bottom: 2px;
   }
 
+  .hud-fullbleed .hud-highway-item:nth-child(n + 2) {
+    display: none;
+  }
+
   .hud-fullbleed .hud-bottom-dock {
     left: 0;
     right: auto;
@@ -2196,6 +2200,38 @@ select {
     bottom: 8px;
     right: 8px;
   }
+}
+
+/* ===== Phase 18: High-Contrast Night HUD, Voice PTT & Offline Guidance Pill ===== */
+.hud-fullbleed:not(.hud-day) .hud-dock-card {
+  border-color: rgba(148, 163, 184, 0.42);
+  background: rgba(7, 11, 22, 0.96);
+}
+
+.hud-fullbleed:not(.hud-day) .hud-speed-badge {
+  border-color: rgba(248, 250, 252, 0.92);
+}
+
+.hud-dock-mini-btn.listening {
+  background: #dc2626;
+  border-color: #fda4af;
+  color: #ffffff;
+  animation: nv-pulse 1s ease-in-out infinite;
+}
+
+.hud-offline-pill {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(120, 53, 15, 0.95);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
 }
 
 

@@ -33,7 +33,12 @@ import {
 } from '@navivote/native-bridge';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LaneGuidanceBar } from '../components/LaneGuidanceBar';
-import { requestConsensus } from '../services/apiClient';
+import {
+  fetchProviderDiagnostics,
+  requestConsensus,
+  resetProviderBreakers,
+  type ProviderDiagnosticsResponse,
+} from '../services/apiClient';
 import { buildProviderDeepLinks } from '../services/deepLinks';
 import {
   clearBatterySessions,
@@ -55,10 +60,12 @@ import {
   openExternalNavLink,
   pullLatestIosReplayKitObservation,
   runLiveActivitySmokeTest,
+  scheduleIosResignReminder,
   subscribeDevicePowerChanges,
   watchPlatformPosition,
   type PlatformWatchHandle,
 } from '../services/platform';
+import { getResignStatus, markResignedNow, type ResignStatus } from '../services/resignTracker';
 import { getKoVoices, isSpeechSupported, isSpeechUnlocked, speakKo, unlockSpeechKo } from '../services/speech';
 import { loadDiagChecklist, saveDiagChecklist } from '../services/storage';
 import {
@@ -158,16 +165,50 @@ export function DiagnosticsScreen({
   const [liveActivityBusy, setLiveActivityBusy] = useState(false);
   const buildInfo = useMemo(() => getAppBuildInfo(), []);
   const [releaseStatus, setReleaseStatus] = useState<ReleaseVersionStatus | null>(null);
+  const [providerDiag, setProviderDiag] = useState<ProviderDiagnosticsResponse | null>(null);
+  const [resettingBreakers, setResettingBreakers] = useState(false);
+  const [resignStatus, setResignStatus] = useState<ResignStatus>(() => getResignStatus());
 
   useEffect(() => {
     let active = true;
     void checkLatestReleaseVersion(false).then((status) => {
       if (active) setReleaseStatus(status);
     });
+    void fetchProviderDiagnostics(settings.apiBaseUrl)
+      .then((diag) => {
+        if (active) setProviderDiag(diag);
+      })
+      .catch(() => {
+        if (active) setProviderDiag(null);
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [settings.apiBaseUrl]);
+
+  const handleResetBreakers = async () => {
+    setResettingBreakers(true);
+    try {
+      const res = await resetProviderBreakers(settings.apiBaseUrl, 'all');
+      setProviderDiag((prev) =>
+        prev ? { ...prev, circuitBreakers: res.circuitBreakers, timestamp: res.timestamp } : prev,
+      );
+      const fresh = await fetchProviderDiagnostics(settings.apiBaseUrl).catch(() => null);
+      if (fresh) setProviderDiag(fresh);
+    } finally {
+      setResettingBreakers(false);
+    }
+  };
+
+  const handleMarkResignedInDiag = async () => {
+    setResignStatus(markResignedNow());
+    const notif = await scheduleIosResignReminder(6 * 86400);
+    setEnergyNote(
+      notif.scheduled
+        ? '7일 재서명 기록 리셋 및 D+6 로컬 알림 예약 완료'
+        : '7일 재서명 기록 리셋 완료',
+    );
+  };
 
   useEffect(() => {
     const applyPower = (snap: DevicePowerSnapshot) => {
@@ -521,7 +562,10 @@ export function DiagnosticsScreen({
         </div>
         <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
           <span className={`pill ${nativeCaps?.liveActivitySupported ? 'pill-unanimous' : ''}`}>
-            iOS Live Activity: {nativeCaps?.liveActivitySupported ? '활성' : native ? '비활성' : 'iOS 앱 전용'}
+            iOS Live Activity v3: {nativeCaps?.liveActivitySupported ? '활성 (딥링크 액션)' : native ? '비활성' : 'iOS 앱 전용'}
+          </span>
+          <span className={`pill ${nativeCaps?.platform === 'android' ? 'pill-unanimous' : ''}`}>
+            Android Auto · FGS 알림: {nativeCaps?.platform === 'android' ? '연동됨' : 'Android 앱 전용'}
           </span>
           <span className={`pill ${nativeCaps?.accessibilityCapture ? 'pill-unanimous' : ''}`}>
             Android 차로 접근성: {nativeCaps?.accessibilityCapture ? '준비됨' : 'Android 앱 전용'}
@@ -529,7 +573,26 @@ export function DiagnosticsScreen({
           <span className={`pill ${nativeCaps?.replayKitAppGroup ? 'pill-unanimous' : ''}`}>
             iOS ReplayKit 그룹: {nativeCaps?.replayKitAppGroup ? '연결됨' : 'iOS 앱 전용'}
           </span>
+          <span
+            className={`pill tabular ${
+              resignStatus.level === 'expired'
+                ? 'pill-error'
+                : resignStatus.level === 'warn_d5' || resignStatus.level === 'urgent_d6'
+                  ? 'pill-tie'
+                  : 'pill-unanimous'
+            }`}
+          >
+            iOS 재서명: {resignStatus.badgeTextKo}
+          </span>
         </div>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => void handleMarkResignedInDiag()}
+          style={{ alignSelf: 'flex-start' }}
+        >
+          7일 재서명 완료 기록 (D-7 리셋)
+        </button>
         {native && nativeCaps?.accessibilityCapture && (
           <button
             type="button"
@@ -600,6 +663,51 @@ export function DiagnosticsScreen({
             );
           })}
         </div>
+
+        {providerDiag && (
+          <div
+            className="stack"
+            style={{
+              background: '#0b1222',
+              border: '1px solid var(--border)',
+              borderRadius: 10,
+              padding: '8px 10px',
+              gap: 6,
+              fontSize: 11,
+            }}
+          >
+            <div className="row-between">
+              <span className="muted" style={{ fontWeight: 700 }}>
+                서킷 브레이커 상태 (연속 3회 장애 → 60초 차단)
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={resettingBreakers}
+                onClick={() => void handleResetBreakers()}
+                style={{ minHeight: 24, padding: '0 8px', fontSize: 10.5 }}
+              >
+                서킷 초기화
+              </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+              {ALL_PROVIDERS.map((p) => {
+                const b = providerDiag.circuitBreakers[p];
+                const cls =
+                  b.state === 'OPEN'
+                    ? 'pill-error'
+                    : b.state === 'HALF_OPEN'
+                      ? 'pill-tie'
+                      : 'pill-unanimous';
+                return (
+                  <div key={p} className={`pill ${cls}`} style={{ justifyContent: 'center', fontSize: 10 }}>
+                    {PROVIDER_LABEL_KO[p]} · {b.state === 'OPEN' ? `OPEN ${b.retryAfterSec}s` : b.state}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {health && !health.providers.naver && (
           <div
@@ -1135,7 +1243,9 @@ export function DiagnosticsScreen({
         <div className="muted tabular" style={{ fontSize: 11 }}>
           측정 경과 {energySnap.elapsedSec}초 · Live Activity 갱신 {energySnap.counts.liveActivityUpdates}회
           (쓰로틀 {energySnap.counts.liveActivitySkippedThrottle}회) · WakeLock{' '}
-          {energySnap.wakeLockActive ? '활성' : '해제'} · 백그라운드 숨김 {energySnap.counts.visibilityHiddenTransitions}회
+          {energySnap.wakeLockActive ? '활성' : '해제'} · 발열가드(자동){' '}
+          {energySnap.thermalGuardActive ? '작동 중' : '대기'} · 백그라운드 숨김{' '}
+          {energySnap.counts.visibilityHiddenTransitions}회 · 오프라인 타일 캐시 (최대 250개 · 7일)
         </div>
 
         <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>

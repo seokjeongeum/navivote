@@ -15,6 +15,8 @@ import {
   normalizeKakaoRoute,
   normalizeNaverRoute,
   normalizeTmapRoute,
+  optimizeWaypointOrder,
+  parseKoreanDriveCommand,
   resolveAutoDayNight,
   signedAngleDiffDeg,
   snapPointToPolyline,
@@ -1257,5 +1259,42 @@ describe('Phase 17 tunnel dead-reckoning and traffic summary', () => {
     const empty = summarizeRouteTraffic({ ...route, trafficSegments: undefined });
     assert.equal(empty.hasTrafficData, false);
     assert.equal(empty.unknownPct, 100);
+  });
+});
+
+describe('Phase 18 voice commands & TSP waypoint optimizer', () => {
+  it('parses Korean hands-free driving commands cleanly', () => {
+    assert.equal(parseKoreanDriveCommand('재투표 해줘').type, 'REVOTE');
+    assert.equal(parseKoreanDriveCommand('경로 다시 탐색').type, 'REVOTE');
+    assert.equal(parseKoreanDriveCommand('집으로').type, 'GO_HOME');
+    assert.equal(parseKoreanDriveCommand('회사 가자').type, 'GO_WORK');
+    assert.equal(parseKoreanDriveCommand('근처 주유소').type, 'NEARBY_FUEL');
+    assert.equal(parseKoreanDriveCommand('음소거').type, 'MUTE_ON');
+    assert.equal(parseKoreanDriveCommand('소리 켜줘').type, 'MUTE_OFF');
+    assert.equal(parseKoreanDriveCommand('안내 종료!').type, 'END_DRIVE');
+    assert.equal(parseKoreanDriveCommand('날씨 알려줘').type, 'UNKNOWN');
+    assert.equal(parseKoreanDriveCommand('   ').type, 'UNKNOWN');
+  });
+
+  it('reorders up to 3 waypoints to minimize total Haversine distance', () => {
+    const origin = ORIGIN;
+    const wpNear = { ...offsetPoint(ORIGIN, 2_000, 0), name: '가까운곳' };
+    const wpMid = { ...offsetPoint(ORIGIN, 5_000, 0), name: '중간곳' };
+    const wpFar = { ...offsetPoint(ORIGIN, 8_000, 0), name: '먼곳' };
+    const dest = offsetPoint(ORIGIN, 10_000, 0);
+
+    // Worst order: far -> near -> mid (huge backtrack)
+    const result = optimizeWaypointOrder(origin, dest, [wpFar, wpNear, wpMid]);
+    assert.equal(result.changed, true);
+    assert.deepEqual(
+      result.ordered.map((w) => w.name),
+      ['가까운곳', '중간곳', '먼곳'],
+    );
+    assert.ok(result.savedDistanceM > 8_000);
+
+    // Already optimal order -> changed=false, savedDistanceM=0
+    const optimal = optimizeWaypointOrder(origin, dest, [wpNear, wpMid, wpFar]);
+    assert.equal(optimal.changed, false);
+    assert.equal(optimal.savedDistanceM, 0);
   });
 });

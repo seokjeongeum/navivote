@@ -103,8 +103,36 @@ public struct NaviVoteLiveActivityWidget: Widget {
                         .font(.caption.monospacedDigit().bold())
                         .foregroundColor(.white)
                 }
+
+                // Free Apple ID 2-App-ID friendly deep-link quick actions (no extra AppIntent extension)
+                HStack(spacing: 8) {
+                    if let revoteUrl = URL(string: "navivote://drive?action=revote") {
+                        Link(destination: revoteUrl) {
+                            Label("재투표", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.blue.opacity(0.32))
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    if let endUrl = URL(string: "navivote://drive?action=end") {
+                        Link(destination: endUrl) {
+                            Label("종료", systemImage: "xmark.circle.fill")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.red.opacity(0.32))
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    Spacer()
+                }
             }
             .padding(14)
+            .widgetURL(URL(string: "navivote://drive?action=open"))
             .activityBackgroundTint(Color(red: 0.06, green: 0.1, blue: 0.2))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -124,10 +152,12 @@ public struct NaviVoteLiveActivityWidget: Widget {
                         .foregroundColor(.cyan)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("\(context.state.primaryRoadName) · \(context.state.primaryManeuver)")
                             .font(.caption.bold())
                             .lineLimit(1)
+                        ProgressView(value: min(1.0, max(0.0, context.state.progressRatio)))
+                            .tint(.green)
                         if !context.state.highwayHint.isEmpty {
                             Text(context.state.highwayHint)
                                 .font(.caption2.weight(.semibold))
@@ -139,9 +169,17 @@ public struct NaviVoteLiveActivityWidget: Widget {
                                 .foregroundColor(.cyan)
                                 .lineLimit(1)
                         }
-                        Text("\(context.state.arrivalClockKo) · \(context.state.remainingDistanceText)")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+                        HStack {
+                            Text("\(context.state.arrivalClockKo) · \(context.state.remainingMinutesText) · \(context.state.remainingDistanceText)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if let revoteUrl = URL(string: "navivote://drive?action=revote") {
+                                Link("재투표", destination: revoteUrl)
+                                    .font(.caption2.bold())
+                                    .foregroundColor(.cyan)
+                            }
+                        }
                     }
                 }
             } compactLeading: {
@@ -160,6 +198,7 @@ public struct NaviVoteLiveActivityWidget: Widget {
                 Image(systemName: maneuverSymbolName(context.state.maneuverCode))
                     .foregroundColor(.cyan)
             }
+            .widgetURL(URL(string: "navivote://drive?action=open"))
         }
     }
 

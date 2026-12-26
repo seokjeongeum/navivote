@@ -3,6 +3,9 @@ import Capacitor
 #if canImport(CoreLocation)
 import CoreLocation
 #endif
+#if canImport(UserNotifications)
+import UserNotifications
+#endif
 
 #if canImport(CoreLocation)
 private final class BackgroundLocationDelegate: NSObject, CLLocationManagerDelegate {
@@ -31,7 +34,9 @@ public class NaviVoteBackgroundLocationPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "isSupported", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "startTracking", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "stopTracking", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "stopTracking", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "scheduleResignReminder", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelResignReminder", returnType: CAPPluginReturnPromise)
     ]
 
     #if canImport(CoreLocation)
@@ -169,6 +174,49 @@ public class NaviVoteBackgroundLocationPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         #else
         call.resolve(["stopped": false])
+        #endif
+    }
+
+    @objc func scheduleResignReminder(_ call: CAPPluginCall) {
+        #if canImport(UserNotifications)
+        let delaySec = max(60.0, call.getDouble("delaySeconds") ?? (6.0 * 86400.0))
+        let title = call.getString("title") ?? "NaviVote 재서명 안내 (D+6)"
+        let body = call.getString("body") ?? "무료 Apple ID 서명이 내일 만료됩니다. SideStore 또는 Sideloadly에서 재서명해 주세요."
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else {
+                call.resolve(["scheduled": false, "reason": "PERMISSION_DENIED"])
+                return
+            }
+            let identifier = "navivote.resign.reminder"
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delaySec, repeats: false)
+            let req = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+            center.add(req) { error in
+                if let error = error {
+                    call.resolve(["scheduled": false, "reason": error.localizedDescription])
+                } else {
+                    call.resolve(["scheduled": true, "delaySeconds": delaySec])
+                }
+            }
+        }
+        #else
+        call.resolve(["scheduled": false, "reason": "UNSUPPORTED"])
+        #endif
+    }
+
+    @objc func cancelResignReminder(_ call: CAPPluginCall) {
+        #if canImport(UserNotifications)
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: ["navivote.resign.reminder"]
+        )
+        call.resolve(["cancelled": true])
+        #else
+        call.resolve(["cancelled": false])
         #endif
     }
 

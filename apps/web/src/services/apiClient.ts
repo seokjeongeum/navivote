@@ -162,3 +162,52 @@ export async function requestConsensus(params: {
   });
   return readJson<ConsensusResponse>(res);
 }
+
+export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+
+export interface ProviderBreakerStatus {
+  provider: ProviderId;
+  state: CircuitState;
+  consecutiveFailures: number;
+  openUntilMs: number | null;
+  retryAfterSec: number;
+  lastError: string | null;
+  lastFailureAtMs: number | null;
+  lastSuccessAtMs: number | null;
+}
+
+export interface ProviderDiagnosticsResponse {
+  ok: boolean;
+  timestamp: number;
+  providers: Record<ProviderId, boolean>;
+  poiProviders: { kakao: boolean; tmap: boolean };
+  circuitBreakers: Record<ProviderId, ProviderBreakerStatus>;
+  summaryKo: string;
+}
+
+export async function fetchProviderDiagnostics(
+  apiBaseUrl: string,
+): Promise<ProviderDiagnosticsResponse> {
+  energyProfiler.recordNetworkRequest('health');
+  const base = resolveBaseUrl(apiBaseUrl);
+  const res = await fetch(`${base}/api/diagnostics/providers`);
+  return readJson<ProviderDiagnosticsResponse>(res);
+}
+
+export async function resetProviderBreakers(
+  apiBaseUrl: string,
+  provider: ProviderId | 'all' = 'all',
+): Promise<{
+  ok: boolean;
+  timestamp: number;
+  circuitBreakers: Record<ProviderId, ProviderBreakerStatus>;
+}> {
+  const base = resolveBaseUrl(apiBaseUrl);
+  const res = await fetch(`${base}/api/diagnostics/breakers/reset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider }),
+  });
+  return readJson(res);
+}
+
