@@ -26,6 +26,8 @@
         background: var(--bg);
         color: var(--text);
         line-height: 1.5;
+        word-break: keep-all;
+        overflow-wrap: break-word;
         -webkit-font-smoothing: antialiased;
       }
       .wrap {
@@ -101,6 +103,49 @@
         color: #cbd5e1;
         letter-spacing: -0.01em;
       }
+      .section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .progress-tools {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .progress-badge {
+        font-size: 11px;
+        font-weight: 800;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(37, 99, 235, 0.2);
+        border: 1px solid rgba(96, 165, 250, 0.45);
+        color: #bfdbfe;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .progress-badge.complete {
+        background: rgba(16, 185, 129, 0.2);
+        border-color: rgba(52, 211, 153, 0.55);
+        color: #a7f3d0;
+      }
+      .reset-link {
+        background: transparent;
+        border: 1px solid var(--border);
+        color: var(--muted);
+        border-radius: 999px;
+        padding: 2px 8px;
+        font-size: 10.5px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .reset-link:hover {
+        color: var(--text);
+        border-color: var(--sky);
+      }
       .ipa-btn {
         display: flex;
         align-items: center;
@@ -164,6 +209,7 @@
         font-size: 12px;
         font-weight: 700;
         text-decoration: none;
+        text-align: center;
         cursor: pointer;
       }
       .mini-btn:hover { border-color: var(--sky); }
@@ -183,10 +229,15 @@
         border: 1px solid var(--border);
         border-radius: 12px;
         padding: 10px 11px;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+      .step.done {
+        border-color: rgba(16, 185, 129, 0.55);
+        background: rgba(16, 185, 129, 0.08);
       }
       .step-num {
-        width: 24px;
-        height: 24px;
+        width: 26px;
+        height: 26px;
         border-radius: 999px;
         background: rgba(37, 99, 235, 0.28);
         border: 1px solid rgba(96, 165, 250, 0.5);
@@ -198,15 +249,79 @@
         justify-content: center;
         flex-shrink: 0;
         margin-top: 1px;
+        padding: 0;
+        cursor: pointer;
+      }
+      .step.done .step-num {
+        background: rgba(16, 185, 129, 0.25);
+        border-color: rgba(52, 211, 153, 0.7);
+        color: #6ee7b7;
       }
       .step-body {
         font-size: 12.5px;
         color: #cbd5e1;
+        min-width: 0;
+      }
+      .step.done .step-body strong:first-child {
+        color: #a7f3d0;
       }
       .step-body strong { color: #ffffff; }
       .step-body a {
         color: var(--sky);
         font-weight: 700;
+      }
+      .sub-steps {
+        margin: 6px 0 0;
+        padding-left: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 12px;
+      }
+      .trouble-details {
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        background: rgba(245, 158, 11, 0.06);
+        border-radius: 12px;
+        padding: 10px 12px;
+      }
+      .trouble-details summary {
+        list-style: none;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12.5px;
+        font-weight: 800;
+        color: #fde68a;
+      }
+      .trouble-details summary::-webkit-details-marker {
+        display: none;
+      }
+      .trouble-details summary::after {
+        content: '보기';
+        font-size: 11px;
+        font-weight: 700;
+        color: #fbbf24;
+        flex-shrink: 0;
+      }
+      .trouble-details[open] summary::after {
+        content: '닫기';
+      }
+      .trouble-list {
+        margin: 10px 0 0;
+        padding-left: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 12px;
+        color: #fde68a;
+      }
+      .trouble-list strong { color: #ffffff; }
+      .check-hint {
+        margin: 0;
+        font-size: 11px;
+        color: var(--muted);
       }
       .note {
         font-size: 11.5px;
@@ -365,43 +480,65 @@
       </section>
 
       <section class="card" aria-label="Windows Sideloadly Local Anisette 설치 가이드">
-        <h2 class="section-title">2. Windows Sideloadly (Local Anisette) 4단계 설치</h2>
+        <div class="section-head">
+          <h2 class="section-title">2. Windows Sideloadly (Local Anisette) 4단계 설치</h2>
+          <div class="progress-tools">
+            <span id="setupProgressBadge" class="progress-badge">0/4 완료</span>
+            <button id="resetStepsBtn" type="button" class="reset-link">초기화</button>
+          </div>
+        </div>
+        <p class="check-hint">각 단계 왼쪽 번호 버튼을 탭해 진행 상태를 체크할 수 있습니다(이 기기에만 저장).</p>
         <div class="note">
           무료 Apple ID는 Apple 정책상 Safari 원탭(OTA) 설치가 차단됩니다. Windows PC에서 <strong>Sideloadly Local Anisette</strong>를 쓰면 공용 서버 오류(<code>Auth error -29004</code>) 없이 바로 설치됩니다.
         </div>
         <ol class="steps">
-          <li class="step">
-            <span class="step-num">1</span>
+          <li class="step" data-step="1">
+            <button type="button" class="step-num" data-step-toggle="1" aria-pressed="false" aria-label="1단계 완료 체크">1</button>
             <div class="step-body">
               <strong>Apple 공식 설치 파일(비-Microsoft Store) 설치</strong><br />
               <a href="https://www.apple.com/itunes/download/win64" target="_blank" rel="noopener">iTunes 64-bit</a>와
               <a href="https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe" target="_blank" rel="noopener">iCloud for Windows</a>를 설치합니다(실행·로그인 불필요).
             </div>
           </li>
-          <li class="step">
-            <span class="step-num">2</span>
+          <li class="step" data-step="2">
+            <button type="button" class="step-num" data-step-toggle="2" aria-pressed="false" aria-label="2단계 완료 체크">2</button>
             <div class="step-body">
               <strong>Sideloadly에서 Local Anisette 선택</strong><br />
               <a href="https://sideloadly.io/" target="_blank" rel="noopener">Sideloadly</a> 실행 → iPhone USB 연결 →
               <strong>Advanced Options → Anisette</strong>를 <strong>Local Anisette</strong>로 설정합니다.
             </div>
           </li>
-          <li class="step">
-            <span class="step-num">3</span>
+          <li class="step" data-step="3">
+            <button type="button" class="step-num" data-step-toggle="3" aria-pressed="false" aria-label="3단계 완료 체크">3</button>
             <div class="step-body">
               <strong>.ipa 드래그 &amp; 무료 Apple ID로 설치</strong><br />
               위에서 받은 <code>navivote-ios-unsigned-liveactivity.ipa</code>를 Sideloadly에 끌어다 놓고 본인 Apple ID로 서명·설치합니다.
             </div>
           </li>
-          <li class="step">
-            <span class="step-num">4</span>
+          <li class="step" data-step="4">
+            <button type="button" class="step-num" data-step-toggle="4" aria-pressed="false" aria-label="4단계 완료 체크">4</button>
             <div class="step-body">
-              <strong>iPhone 최초 1회 권한 허용</strong><br />
-              <strong>설정 → 개인정보 보호 및 보안 → 개발자 모드 켬</strong> →
-              <strong>일반 → VPN 및 기기 관리 → 신뢰</strong> → 앱 실행 후 위치 권한을 <strong>항상</strong>으로 설정하면 완료입니다.
+              <strong>iPhone 최초 1회 권한 허용 (iOS 16–26 순서)</strong>
+              <ol class="sub-steps">
+                <li><strong>설정 → 일반 → VPN 및 기기 관리 → 개발자 앱 → 본인 Apple ID → 신뢰</strong>를 먼저 진행합니다.</li>
+                <li>홈 화면의 <strong>NaviVote 아이콘을 1회 탭</strong>해 &ldquo;개발자 모드가 필요함&rdquo;(또는 신뢰 확인) 알림을 띄웁니다.</li>
+                <li><strong>설정 앱을 강제 종료(위로 밀기) 후 다시 열기</strong> → <strong>개인정보 보호 및 보안</strong> <strong>맨 아래(보안 섹션)</strong> → <strong>개발자 모드 켜기</strong> → <strong>iPhone 재시동</strong> → 재부팅 후 팝업에서 <strong>켜기</strong> + 암호 입력</li>
+                <li>앱 실행 후 위치 권한을 <strong>항상</strong> 및 <strong>정확한 위치 ON</strong>으로 설정하면 완료입니다.</li>
+              </ol>
             </div>
           </li>
         </ol>
+
+        <details class="trouble-details" aria-label="개발자 모드 메뉴 미표시 트러블슈팅">
+          <summary>개발자 모드 메뉴가 맨 아래에도 안 보일 때</summary>
+          <ol class="trouble-list">
+            <li><strong>NaviVote 아이콘 1회 탭 확인:</strong> iOS 16+에서는 설치 후 앱을 한 번 눌러 알림을 띄워야 <code>개발자 모드</code> 메뉴가 나타납니다.</li>
+            <li><strong>설정 앱 강제 종료 → 재실행:</strong> 상단이 아닌 <code>개인정보 보호 및 보안</code> <strong>맨 아래(보안 섹션)</strong>를 확인하거나 설정 검색창에 <strong>개발자</strong>를 입력해 보세요.</li>
+            <li><strong>USB 연결 유지 + iPhone 재시동:</strong> Windows PC에 USB 연결(<code>이 컴퓨터 신뢰</code>) 및 잠금 해제 상태에서 iPhone을 재시동하고 다시 확인합니다.</li>
+            <li><strong>회사·학교 MDM 프로파일 확인:</strong> <code>설정 → 일반 → VPN 및 기기 관리</code>에 관리 프로파일이 있으면 보안 정책으로 메뉴가 숨겨질 수 있습니다.</li>
+            <li><strong>설치 완료 상태 점검:</strong> 홈 화면 아이콘이 회색/대기 중이면 Sideloadly에서 <code>Local Anisette</code>로 <code>.ipa</code>를 다시 설치하세요.</li>
+          </ol>
+        </details>
       </section>
 
       <details class="optional-details" aria-label="SideStore 전용 선택 섹션">
@@ -433,6 +570,58 @@
 
     <script>
       (function () {
+        var STEPS_KEY = 'navivote_ios_setup_steps_v1';
+        var doneSteps = {};
+        try {
+          var saved = JSON.parse(localStorage.getItem(STEPS_KEY) || '{}');
+          if (saved && typeof saved === 'object') doneSteps = saved;
+        } catch (e) {
+          doneSteps = {};
+        }
+
+        function persistAndRenderSteps() {
+          var count = 0;
+          for (var i = 1; i <= 4; i += 1) {
+            var isDone = Boolean(doneSteps[String(i)]);
+            if (isDone) count += 1;
+            var li = document.querySelector('.step[data-step="' + i + '"]');
+            var btn = document.querySelector('[data-step-toggle="' + i + '"]');
+            if (li) li.classList.toggle('done', isDone);
+            if (btn) {
+              btn.textContent = isDone ? '✓' : String(i);
+              btn.setAttribute('aria-pressed', isDone ? 'true' : 'false');
+            }
+          }
+          var progressBadge = document.getElementById('setupProgressBadge');
+          if (progressBadge) {
+            progressBadge.textContent = count + '/4 완료';
+            progressBadge.classList.toggle('complete', count === 4);
+          }
+          try {
+            localStorage.setItem(STEPS_KEY, JSON.stringify(doneSteps));
+          } catch (e) {
+            // Ignore private-mode storage restrictions
+          }
+        }
+
+        var toggles = document.querySelectorAll('[data-step-toggle]');
+        for (var t = 0; t < toggles.length; t += 1) {
+          toggles[t].addEventListener('click', function () {
+            var id = this.getAttribute('data-step-toggle');
+            if (!id) return;
+            doneSteps[id] = !doneSteps[id];
+            persistAndRenderSteps();
+          });
+        }
+        var resetBtn = document.getElementById('resetStepsBtn');
+        if (resetBtn) {
+          resetBtn.addEventListener('click', function () {
+            doneSteps = {};
+            persistAndRenderSteps();
+          });
+        }
+        persistAndRenderSteps();
+
         var sourceUrl =
           'https://github.com/seokjeongeum/navivote/releases/download/ios-latest/sidestore-source.json';
         var pcHubUrl =
