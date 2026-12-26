@@ -157,3 +157,33 @@ export interface VoteLogEntry {
   }>;
   offlineProviders: ProviderId[];
 }
+
+export interface DriveHistoryEntry {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+  mode: ApiMode;
+  driveMode: DriveMode;
+  originName: string;
+  destinationName: string;
+  distanceM: number;
+  elapsedSec: number;
+  arrived: boolean;
+  voteCounts: {
+    total: number;
+    unanimous: number;
+    majority: number;
+    tie: number;
+  };
+  providerWinCounts: Record<ProviderId, number>;
+  providerAgreeCounts: Record<ProviderId, number>;
+}
+
+export interface FavoriteEtaSnapshot {
+  durationSec: number;
+  distanceM: number;
+  status: ConsensusStatus;
+  agreeingCount: number;
+  activeCount: number;
+  fetchedAt: number;
+}

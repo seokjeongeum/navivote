@@ -6,6 +6,7 @@ import {
   computeCumulativeDistances,
   computeDynamicDriveZoom,
   computeSolarElevationDeg,
+  computeTunnelDeadReckoning,
   evaluateSafetyAlerts,
   extractUpcomingHighwayFacilities,
   haversineDistanceM,
@@ -17,6 +18,7 @@ import {
   resolveAutoDayNight,
   signedAngleDiffDeg,
   snapPointToPolyline,
+  summarizeRouteTraffic,
   voteLaneGuidance,
   voteNextTurn,
   type LatLng,
@@ -1174,5 +1176,86 @@ describe('Phase 16 highway facilities extractor (IC / JC / TOLLGATE / REST_AREA)
     const cityState = extractUpcomingHighwayFacilities(cityRoute, 100, 45, 3);
     assert.equal(cityState.isHighwayMode, false);
     assert.equal(cityState.facilities.length, 0);
+  });
+});
+
+describe('Phase 17 tunnel dead-reckoning and traffic summary', () => {
+  it('extrapolates smoothly along route polyline during tunnel GPS loss and clamps at 90s / 2km', () => {
+    const pts = [ORIGIN, offsetPoint(ORIGIN, 5_000, 0)];
+    const cum = computeCumulativeDistances(pts);
+    const route: NormalizedRoute = {
+      provider: 'tmap',
+      preference: 'RECOMMENDED',
+      fetchedAt: 1000,
+      summary: { totalDistanceM: 5_000, totalDurationSec: 300, tollFareKrw: 0 },
+      polyline: pts,
+      cumulativeDistancesM: cum,
+      steps: [],
+    };
+
+    // Low speed (<15 km/h) -> inactive
+    const lowSpeed = computeTunnelDeadReckoning({
+      route,
+      baseProgressM: 500,
+      speedKmh: 8,
+      elapsedMs: 10_000,
+    });
+    assert.equal(lowSpeed.active, false);
+    assert.equal(lowSpeed.extrapolatedM, 0);
+
+    // 72 km/h (=20 m/s) for 15s -> +300m along route
+    const midDr = computeTunnelDeadReckoning({
+      route,
+      baseProgressM: 500,
+      speedKmh: 72,
+      elapsedMs: 15_000,
+    });
+    assert.equal(midDr.active, true);
+    assert.equal(midDr.extrapolatedM, 300);
+    assert.equal(midDr.capped, false);
+    assert.ok(Math.abs(midDr.progressAlongRouteM - 800) <= 2);
+    assert.ok(midDr.remainingDistanceM < 4_300);
+
+    // Very high speed (150 km/h clamped to 110 km/h) for 120s -> capped at 2,000m max extrapolation
+    const cappedDr = computeTunnelDeadReckoning({
+      route,
+      baseProgressM: 500,
+      speedKmh: 150,
+      elapsedMs: 120_000,
+    });
+    assert.equal(cappedDr.active, true);
+    assert.equal(cappedDr.clampedSpeedKmh, 110);
+    assert.equal(cappedDr.extrapolatedM, 2_000);
+    assert.equal(cappedDr.capped, true);
+  });
+
+  it('summarizes route traffic segments into smooth/slow/congested percentages summing to 100', () => {
+    const pts = [ORIGIN, offsetPoint(ORIGIN, 2_000, 0)];
+    const cum = computeCumulativeDistances(pts);
+    const route: NormalizedRoute = {
+      provider: 'kakao',
+      preference: 'RECOMMENDED',
+      fetchedAt: 1000,
+      summary: { totalDistanceM: 2_000, totalDurationSec: 180, tollFareKrw: 0 },
+      polyline: pts,
+      cumulativeDistancesM: cum,
+      steps: [],
+      trafficSegments: [
+        { startRatio: 0, endRatio: 0.555, level: 'SMOOTH' },
+        { startRatio: 0.555, endRatio: 0.888, level: 'SLOW' },
+        { startRatio: 0.888, endRatio: 1, level: 'CONGESTED' },
+      ],
+    };
+
+    const summary = summarizeRouteTraffic(route);
+    assert.equal(summary.hasTrafficData, true);
+    assert.equal(summary.smoothPct + summary.slowPct + summary.congestedPct + summary.unknownPct, 100);
+    assert.ok(summary.smoothPct >= 55 && summary.smoothPct <= 56);
+    assert.ok(summary.slowPct >= 33 && summary.slowPct <= 34);
+    assert.ok(summary.congestedPct >= 11 && summary.congestedPct <= 12);
+
+    const empty = summarizeRouteTraffic({ ...route, trafficSegments: undefined });
+    assert.equal(empty.hasTrafficData, false);
+    assert.equal(empty.unknownPct, 100);
   });
 });

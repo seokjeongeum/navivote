@@ -165,6 +165,35 @@ export interface HighwayModeState {
   facilities: HighwayFacilityItem[];
 }
 
+export interface TunnelDeadReckoningInput {
+  route: NormalizedRoute | null | undefined;
+  baseProgressM: number;
+  speedKmh: number;
+  elapsedMs: number;
+  maxDurationMs?: number;
+  maxExtrapolationM?: number;
+}
+
+export interface TunnelDeadReckoningResult {
+  active: boolean;
+  point: LatLng;
+  bearingDeg: number;
+  progressAlongRouteM: number;
+  extrapolatedM: number;
+  remainingDistanceM: number;
+  remainingDurationSec: number;
+  clampedSpeedKmh: number;
+  capped: boolean;
+}
+
+export interface RouteTrafficSummary {
+  hasTrafficData: boolean;
+  smoothPct: number;
+  slowPct: number;
+  congestedPct: number;
+  unknownPct: number;
+}
+
 export interface LatLng {
   lat: number;
   lng: number;

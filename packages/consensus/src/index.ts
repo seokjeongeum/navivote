@@ -5,5 +5,7 @@ export * from './lanes';
 export * from './solar';
 export * from './safety';
 export * from './highway';
+export * from './deadReckoning';
+export * from './trafficSummary';
 export * from './voter';
 export * from './tracker';

@@ -49,9 +49,11 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - run: npm ci
-      - name: Prepare Capacitor Android (injecting VITE_API_BASE_URL if set)
+      - name: Prepare Capacitor Android (injecting VITE_API_BASE_URL and app version)
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_APP_VERSION: 1.0.${{ github.run_number }}
+          VITE_BUILD_SHA: ${{ github.sha }}
         run: npm run cap:prepare:android
 
       - name: Prepare Release Keystore (GitHub Secret or non-debug CI test keystore)
@@ -92,7 +94,7 @@ jobs:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew assembleDebug assembleRelease --no-daemon
 
-      - name: Verify APK Signatures (v1+v2+v3), targetSdk 35, and AccessibilityService Manifest
+      - name: Verify APK Signatures (v1+v2+v3), targetSdk 35, AccessibilityService & Location FGS Manifest
         working-directory: apps/web/android
         run: |
           BUILD_TOOLS_DIR="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
@@ -111,6 +113,8 @@ jobs:
             XMLTREE="$("$BUILD_TOOLS_DIR/aapt2" dump xmltree "$APK" --file AndroidManifest.xml)"
             echo "$XMLTREE" | grep -B 4 -A 6 "NaviVoteLaneAccessibilityService"
             echo "$XMLTREE" | grep -B 4 -A 6 "NaviVoteLaneAccessibilityService" | grep -qE "exported.*(true|0xffffffff)"
+            echo "$XMLTREE" | grep -q "NaviVoteLocationForegroundService"
+            echo "$XMLTREE" | grep -q "FOREGROUND_SERVICE_LOCATION"
             if [[ "$APK" == *"app-release.apk" ]]; then
               if echo "$XMLTREE" | grep -q "android:debuggable.*=true"; then
                 echo "ERROR: app-release.apk must not be debuggable"
@@ -145,9 +149,11 @@ jobs:
           cache: 'npm'
 
       - run: npm ci
-      - name: Prepare Capacitor iOS (injecting LiveActivity WidgetKit target, icon, and VITE_API_BASE_URL)
+      - name: Prepare Capacitor iOS (injecting LiveActivity WidgetKit target, icon, and app version)
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_APP_VERSION: 1.0.${{ github.run_number }}
+          VITE_BUILD_SHA: ${{ github.sha }}
           IOS_BUILD_NUMBER: ${{ github.run_number }}
         run: npm run cap:prepare:ios
 

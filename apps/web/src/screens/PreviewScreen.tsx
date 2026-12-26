@@ -1,6 +1,21 @@
-import { PROVIDER_LABEL_KO, type RoutePreference } from '@navivote/consensus';
-import { ArrowLeft, GitCompareArrows, ListOrdered, MapPin, Navigation, PlayCircle, Star } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import {
+  PROVIDER_LABEL_KO,
+  summarizeRouteTraffic,
+  type RoutePreference,
+  type WaypointInput,
+} from '@navivote/consensus';
+import {
+  ArrowLeft,
+  ArrowRight,
+  GitCompareArrows,
+  ListOrdered,
+  MapPin,
+  Navigation,
+  PlayCircle,
+  Star,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DeepLinkBar } from '../components/DeepLinkBar';
 import { MapCanvas } from '../components/MapCanvas';
 import { TurnListSheet } from '../components/TurnListSheet';
@@ -52,6 +67,7 @@ export function PreviewScreen({
     Partial<Record<RoutePreference, ConsensusResponse>>
   >({ [trip.preference]: trip.consensus });
   const [switchingPref, setSwitchingPref] = useState<RoutePreference | null>(null);
+  const [updatingWaypoints, setUpdatingWaypoints] = useState(false);
   const [batchComparing, setBatchComparing] = useState(false);
   const [turnListOpen, setTurnListOpen] = useState(false);
 
@@ -95,6 +111,42 @@ export function PreviewScreen({
     }
   };
 
+  const handleUpdateWaypoints = async (nextWaypoints: WaypointInput[]) => {
+    if (updatingWaypoints) return;
+    setUpdatingWaypoints(true);
+    try {
+      const consensus = await requestConsensus({
+        apiBaseUrl: settings.apiBaseUrl,
+        origin: trip.origin,
+        destination: trip.destination,
+        waypoints: nextWaypoints,
+        preference: trip.preference,
+        mode: settings.mode,
+        scenarioId: trip.scenarioId,
+        tieBreakerPolicy: settings.tieBreakerPolicy,
+        priorityOrder: settings.priorityOrder,
+      });
+      cacheRef.current = { [trip.preference]: { consensus, fetchedAt: Date.now() } };
+      setCachedOptions({ [trip.preference]: consensus });
+      onUpdateTripPlan({ ...trip, waypoints: nextWaypoints, consensus });
+    } finally {
+      setUpdatingWaypoints(false);
+    }
+  };
+
+  const moveWaypoint = (idx: number, delta: -1 | 1) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= trip.waypoints.length) return;
+    const copy = [...trip.waypoints];
+    const [item] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, item);
+    void handleUpdateWaypoints(copy);
+  };
+
+  const removeWaypoint = (idx: number) => {
+    void handleUpdateWaypoints(trip.waypoints.filter((_, i) => i !== idx));
+  };
+
   const handleBatchCompare = async () => {
     setBatchComparing(true);
     try {
@@ -107,6 +159,17 @@ export function PreviewScreen({
 
   const winningRoute =
     routes.find((r) => r.provider === vote.winningProvider) ?? routes[0] ?? null;
+
+  const routeMetrics = useMemo(() => {
+    if (routes.length === 0) return { minDurationSec: Infinity, minTollKrw: Infinity };
+    let minDurationSec = Infinity;
+    let minTollKrw = Infinity;
+    for (const r of routes) {
+      if (r.summary.totalDurationSec < minDurationSec) minDurationSec = r.summary.totalDurationSec;
+      if (r.summary.tollFareKrw < minTollKrw) minTollKrw = r.summary.tollFareKrw;
+    }
+    return { minDurationSec, minTollKrw };
+  }, [routes]);
 
   return (
     <div className="screen-scroll">
@@ -161,12 +224,58 @@ export function PreviewScreen({
           </button>
         </div>
         {trip.waypoints.length > 0 && (
-          <div className="row" style={{ flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
-            {trip.waypoints.map((wp, idx) => (
-              <span key={`${wp.lat}-${wp.lng}-${idx}`} className="pill" style={{ fontSize: 11 }}>
-                <MapPin size={11} color="#818cf8" /> 경유 {idx + 1}: {wp.name || `${wp.lat.toFixed(3)},${wp.lng.toFixed(3)}`}
+          <div className="stack" style={{ gap: 5, marginTop: 8 }}>
+            <div className="row-between" style={{ fontSize: 11 }}>
+              <span className="muted">
+                경유지 순서 편집 ({trip.waypoints.length}/3)
+                {updatingWaypoints ? ' · 재탐색 중…' : ''}
               </span>
-            ))}
+            </div>
+            <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>
+              {trip.waypoints.map((wp, idx) => (
+                <span
+                  key={`${wp.lat}-${wp.lng}-${idx}`}
+                  className="pill"
+                  style={{ fontSize: 11, gap: 4, padding: '4px 7px' }}
+                >
+                  <MapPin size={11} color="#818cf8" />
+                  <span>
+                    {idx + 1}. {wp.name || `${wp.lat.toFixed(3)},${wp.lng.toFixed(3)}`}
+                  </span>
+                  {trip.waypoints.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={updatingWaypoints || idx === 0}
+                        onClick={() => moveWaypoint(idx, -1)}
+                        aria-label={`경유지 ${idx + 1} 앞으로 이동`}
+                        style={{ border: 'none', background: 'transparent', padding: 0, cursor: idx === 0 ? 'default' : 'pointer', opacity: idx === 0 ? 0.35 : 0.9, display: 'inline-flex', color: 'inherit' }}
+                      >
+                        <ArrowLeft size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingWaypoints || idx === trip.waypoints.length - 1}
+                        onClick={() => moveWaypoint(idx, 1)}
+                        aria-label={`경유지 ${idx + 1} 뒤로 이동`}
+                        style={{ border: 'none', background: 'transparent', padding: 0, cursor: idx === trip.waypoints.length - 1 ? 'default' : 'pointer', opacity: idx === trip.waypoints.length - 1 ? 0.35 : 0.9, display: 'inline-flex', color: 'inherit' }}
+                      >
+                        <ArrowRight size={11} />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    disabled={updatingWaypoints}
+                    onClick={() => removeWaypoint(idx)}
+                    aria-label={`경유지 ${idx + 1} 삭제`}
+                    style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'inline-flex', color: '#fda4af' }}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -289,10 +398,47 @@ export function PreviewScreen({
       </div>
 
       <div className="stack">
-        <p className="section-label">공급자별 전체 경로 비교</p>
+        <p className="section-label">공급자별 ETA · 통행료 · 혼잡도 비교</p>
+        {routes.length >= 2 && (
+          <div className="card compare-matrix-card" aria-label="3사 경로 비교 요약표">
+            <div className="compare-matrix-row header muted">
+              <span>내비</span>
+              <span>소요시간</span>
+              <span>통행료</span>
+              <span>혼잡 구간</span>
+            </div>
+            {routes.map((route) => {
+              const isFastest = route.summary.totalDurationSec === routeMetrics.minDurationSec;
+              const isCheapest = route.summary.tollFareKrw === routeMetrics.minTollKrw;
+              const ts = summarizeRouteTraffic(route);
+              return (
+                <div key={`mx-${route.provider}`} className="compare-matrix-row tabular">
+                  <strong style={{ color: PROVIDER_COLOR[route.provider] }}>
+                    {PROVIDER_LABEL_KO[route.provider]}
+                  </strong>
+                  <span>
+                    {formatDurationKo(route.summary.totalDurationSec)}
+                    {isFastest && <em className="compare-tag fast"> 최단</em>}
+                  </span>
+                  <span>
+                    {formatTollKo(route.summary.tollFareKrw)}
+                    {isCheapest && routeMetrics.minTollKrw < Infinity && (
+                      <em className="compare-tag cheap"> 최저</em>
+                    )}
+                  </span>
+                  <span>
+                    {ts.hasTrafficData ? `정체 ${ts.congestedPct}% · 서행 ${ts.slowPct}%` : '정보 없음'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {routes.map((route) => {
           const isWinner = route.provider === vote.winningProvider;
           const delta = route.summary.totalDurationSec - winnerEta;
+          const ts = summarizeRouteTraffic(route);
           return (
             <div
               key={route.provider}
@@ -335,6 +481,29 @@ export function PreviewScreen({
                   {formatEtaDeltaKo(delta, isWinner)}
                 </span>
               </div>
+              {ts.hasTrafficData && (
+                <div className="stack" style={{ gap: 4, marginTop: 8 }}>
+                  <div className="traffic-mini-stack" aria-label="구간별 혼잡도 비율">
+                    {ts.smoothPct > 0 && (
+                      <span style={{ width: `${ts.smoothPct}%`, background: '#22c55e' }} />
+                    )}
+                    {ts.slowPct > 0 && (
+                      <span style={{ width: `${ts.slowPct}%`, background: '#f59e0b' }} />
+                    )}
+                    {ts.congestedPct > 0 && (
+                      <span style={{ width: `${ts.congestedPct}%`, background: '#ef4444' }} />
+                    )}
+                    {ts.unknownPct > 0 && (
+                      <span style={{ width: `${ts.unknownPct}%`, background: '#475569' }} />
+                    )}
+                  </div>
+                  <div className="row-between muted tabular" style={{ fontSize: 10.5 }}>
+                    <span style={{ color: '#86efac' }}>원활 {ts.smoothPct}%</span>
+                    <span style={{ color: '#fcd34d' }}>서행 {ts.slowPct}%</span>
+                    <span style={{ color: '#fca5a5' }}>정체 {ts.congestedPct}%</span>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}

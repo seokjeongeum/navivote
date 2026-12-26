@@ -61,6 +61,11 @@ import {
 } from '../services/platform';
 import { getKoVoices, isSpeechSupported, isSpeechUnlocked, speakKo, unlockSpeechKo } from '../services/speech';
 import { loadDiagChecklist, saveDiagChecklist } from '../services/storage';
+import {
+  checkLatestReleaseVersion,
+  getAppBuildInfo,
+  type ReleaseVersionStatus,
+} from '../services/versionCheck';
 import type {
   AppSettings,
   ConsensusResponse,
@@ -151,6 +156,18 @@ export function DiagnosticsScreen({
   const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
 
   const [liveActivityBusy, setLiveActivityBusy] = useState(false);
+  const buildInfo = useMemo(() => getAppBuildInfo(), []);
+  const [releaseStatus, setReleaseStatus] = useState<ReleaseVersionStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void checkLatestReleaseVersion(false).then((status) => {
+      if (active) setReleaseStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const applyPower = (snap: DevicePowerSnapshot) => {
@@ -449,9 +466,25 @@ export function DiagnosticsScreen({
         <button type="button" className="btn btn-sm" onClick={onBack}>
           <ArrowLeft size={16} /> 뒤로
         </button>
-        <span className="pill pill-majority">
-          <Activity size={12} /> 실기기 진단
-        </span>
+        <div className="row" style={{ gap: 6 }}>
+          <span className="pill tabular" style={{ fontSize: 11 }}>
+            v{buildInfo.version}
+          </span>
+          {releaseStatus?.hasUpdate && releaseStatus.latestVersion && (
+            <a
+              href="/ios"
+              target="_blank"
+              rel="noreferrer"
+              className="pill pill-tie"
+              style={{ textDecoration: 'none', fontSize: 11 }}
+            >
+              업데이트 v{releaseStatus.latestVersion}
+            </a>
+          )}
+          <span className="pill pill-majority">
+            <Activity size={12} /> 실기기 진단
+          </span>
+        </div>
       </div>
 
       <div>
@@ -567,6 +600,23 @@ export function DiagnosticsScreen({
             );
           })}
         </div>
+
+        {health && !health.providers.naver && (
+          <div
+            className="alert-box"
+            style={{
+              borderColor: 'rgba(16,185,129,0.45)',
+              background: 'rgba(6,78,59,0.28)',
+              color: '#a7f3d0',
+              fontSize: 11.5,
+            }}
+          >
+            <strong>3사 완전체 안내 (네이버 미연결)</strong>: Naver Cloud Platform 콘솔에서{' '}
+            <strong>Maps → Directions 5</strong> 활성화 후 <code>NAVER_CLIENT_ID</code> /{' '}
+            <code>NAVER_CLIENT_SECRET</code>을 Vercel 환경 변수에 등록하면 티맵·네이버·카카오 3사 실시간 다수결이
+            활성화됩니다.
+          </div>
+        )}
 
         {(liveResult?.data.quota ?? health?.quota) && (() => {
           const q = (liveResult?.data.quota ?? health?.quota)!;

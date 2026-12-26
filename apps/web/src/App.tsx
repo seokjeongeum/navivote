@@ -12,11 +12,14 @@ import { SearchScreen } from './screens/SearchScreen';
 import { fetchHealth, requestConsensus } from './services/apiClient';
 import { subscribeNativeLaneObservations } from './services/platform';
 import {
+  appendDriveHistory,
   appendVoteLog,
+  clearDriveHistory,
   clearRecents,
   clearVoteLog,
   hasSavedSettings,
   isFavoriteRegistered,
+  loadDriveHistory,
   loadFavorites,
   loadRecents,
   loadSettings,
@@ -28,6 +31,7 @@ import {
 } from './services/storage';
 import type {
   AppSettings,
+  DriveHistoryEntry,
   DriveMode,
   FavoritePlace,
   HealthResponse,
@@ -64,6 +68,7 @@ export function App() {
   const [favorites, setFavorites] = useState<FavoritePlace[]>(() => loadFavorites());
   const [recents, setRecents] = useState<RecentPlace[]>(() => loadRecents());
   const [voteLog, setVoteLog] = useState<VoteLogEntry[]>(() => loadVoteLog());
+  const [driveHistory, setDriveHistory] = useState<DriveHistoryEntry[]>(() => loadDriveHistory());
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
 
@@ -199,6 +204,10 @@ export function App() {
     setVoteLog(appendVoteLog(entry));
   }, []);
 
+  const handleRecordDriveHistory = useCallback((entry: DriveHistoryEntry) => {
+    setDriveHistory(appendDriveHistory(entry));
+  }, []);
+
   const openDiagnosticsFrom = useCallback((from: TabId) => {
     setDiagReturnTab(from);
     setTab('diagnostics');
@@ -314,6 +323,7 @@ export function App() {
           onChangePreference={(preference) => updateSettings({ preference })}
           onSaveDestinationFavorite={handleSaveTripDestFavorite}
           onRecordVote={handleRecordVote}
+          onRecordDriveHistory={handleRecordDriveHistory}
           onOpenDiagnostics={() => openDiagnosticsFrom('drive')}
           onExit={() => setActiveDriveMode(null)}
         />
@@ -323,7 +333,9 @@ export function App() {
         <Suspense fallback={LazyScreenFallback}>
           <VoteLogScreen
             entries={voteLog}
+            driveHistory={driveHistory}
             onClear={() => setVoteLog(clearVoteLog())}
+            onClearDriveHistory={() => setDriveHistory(clearDriveHistory())}
           />
         </Suspense>
       )}

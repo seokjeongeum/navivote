@@ -5,10 +5,16 @@ import {
   resolveAutoDayNight,
   type ProviderId,
 } from '@navivote/consensus';
-import { Activity, ArrowDown, ArrowUp, BellRing, RefreshCw, Volume2 } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, BellRing, KeyRound, RefreshCw, Sparkles, Volume2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { PROVIDER_COLOR } from '../services/format';
 import { playTurnChime } from '../services/soundEffects';
 import { speakKo } from '../services/speech';
+import {
+  checkLatestReleaseVersion,
+  getAppBuildInfo,
+  type ReleaseVersionStatus,
+} from '../services/versionCheck';
 import type { AppSettings, HealthResponse, ThemeMode } from '../types/app';
 
 interface SettingsScreenProps {
@@ -28,6 +34,19 @@ export function SettingsScreen({
   onRefreshHealth,
   onOpenDiagnostics,
 }: SettingsScreenProps) {
+  const buildInfo = getAppBuildInfo();
+  const [releaseStatus, setReleaseStatus] = useState<ReleaseVersionStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void checkLatestReleaseVersion(false).then((status) => {
+      if (active) setReleaseStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const movePriority = (idx: number, delta: -1 | 1) => {
     const nextIdx = idx + delta;
     if (nextIdx < 0 || nextIdx >= settings.priorityOrder.length) return;
@@ -37,9 +56,17 @@ export function SettingsScreen({
     onUpdateSettings({ priorityOrder: copy });
   };
 
+  const naverUnconnected = health !== null && !health.providers.naver;
+
   return (
     <div className="screen-scroll">
-      <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>설정</h2>
+      <div className="row-between">
+        <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>설정</h2>
+        <span className="pill tabular" style={{ fontSize: 10.5 }}>
+          v{buildInfo.version}
+          {buildInfo.sha ? ` · ${buildInfo.sha}` : ''}
+        </span>
+      </div>
 
       <button
         type="button"
@@ -65,18 +92,29 @@ export function SettingsScreen({
         style={{
           textDecoration: 'none',
           color: 'inherit',
-          borderColor: 'rgba(16, 185, 129, 0.4)',
+          borderColor: releaseStatus?.hasUpdate
+            ? 'rgba(245, 158, 11, 0.7)'
+            : 'rgba(16, 185, 129, 0.4)',
         }}
       >
         <div>
-          <div style={{ fontWeight: 800, fontSize: 14.5 }}>
-            iOS 네이티브 앱 설치 허브 (/ios)
+          <div style={{ fontWeight: 800, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span>iOS 네이티브 앱 설치 허브 (/ios)</span>
+            {releaseStatus?.hasUpdate && (
+              <span className="pill pill-tie" style={{ fontSize: 10, padding: '1px 6px' }}>
+                <Sparkles size={10} /> v{releaseStatus.latestVersion} 출시
+              </span>
+            )}
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-            무료 Apple ID용 .ipa 2종 다운로드 · Sideloadly Local Anisette 4단계
+            {releaseStatus?.latestVersion
+              ? `최신 ios-latest: v${releaseStatus.latestVersion} · .ipa 2종 & Sideloadly 4단계`
+              : '무료 Apple ID용 .ipa 2종 다운로드 · Sideloadly Local Anisette 4단계'}
           </div>
         </div>
-        <span className="pill pill-unanimous">이동</span>
+        <span className={`pill ${releaseStatus?.hasUpdate ? 'pill-tie' : 'pill-unanimous'}`}>
+          {releaseStatus?.hasUpdate ? '업데이트' : '이동'}
+        </span>
       </a>
 
       <div className="card stack">
@@ -128,6 +166,22 @@ export function SettingsScreen({
             );
           })}
         </div>
+
+        {naverUnconnected && (
+          <div
+            className="alert-box alert-info stack"
+            style={{ fontSize: 11.5, gap: 5, marginTop: 2 }}
+          >
+            <div style={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 5, color: '#bbf7d0' }}>
+              <KeyRound size={13} color="#22c55e" />
+              네이버 Directions 5 연결 점검 (3사 완전체 전환)
+            </div>
+            <div style={{ lineHeight: 1.45 }}>
+              현재 2사 모드로 동작 중입니다. Naver Cloud Platform → <strong>Maps → Application → Directions 5</strong> 활성화 후 서버 환경변수에 <code>NAVER_CLIENT_ID</code>와 <code>NAVER_CLIENT_SECRET</code>을 등록하고 재배포하면 즉시 3사 다수결이 활성화됩니다.
+            </div>
+          </div>
+        )}
+
         {settings.mode === 'live' && (
           <div className="muted" style={{ fontSize: 12 }}>
             실시간 모드에서는 키가 없는 공급자에 대해 목 데이터로 대체하지 않고 명시적{' '}

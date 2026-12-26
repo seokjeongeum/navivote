@@ -1,6 +1,7 @@
 import {
   ALL_PROVIDERS,
   bearingDeg,
+  computeTunnelDeadReckoning,
   evaluateSafetyAlerts,
   extractUpcomingHighwayFacilities,
   haversineDistanceM,
@@ -24,6 +25,8 @@ import {
 } from '@navivote/consensus';
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
   Compass,
   ExternalLink,
   Fuel,
@@ -83,7 +86,14 @@ import {
   unlockSpeechKo,
 } from '../services/speech';
 import { useScreenWakeLock } from '../services/wakeLock';
-import type { AppSettings, DriveMode, ThemeMode, TripPlan, VoteLogEntry } from '../types/app';
+import type {
+  AppSettings,
+  DriveHistoryEntry,
+  DriveMode,
+  ThemeMode,
+  TripPlan,
+  VoteLogEntry,
+} from '../types/app';
 
 interface DriveHudScreenProps {
   trip: TripPlan;
@@ -96,6 +106,7 @@ interface DriveHudScreenProps {
   onChangePreference: (pref: RoutePreference) => void;
   onSaveDestinationFavorite: () => void;
   onRecordVote: (entry: VoteLogEntry) => void;
+  onRecordDriveHistory: (entry: DriveHistoryEntry) => void;
   onOpenDiagnostics: () => void;
   onExit: () => void;
 }
@@ -155,6 +166,7 @@ export function DriveHudScreen({
   onChangePreference,
   onSaveDestinationFavorite,
   onRecordVote,
+  onRecordDriveHistory,
   onOpenDiagnostics,
   onExit,
 }: DriveHudScreenProps) {
@@ -177,6 +189,16 @@ export function DriveHudScreen({
   const lastOverspeedBeepRef = useRef(0);
   const arrivedTriggeredRef = useRef(false);
 
+  // Phase 17: Drive History & Tunnel Dead-Reckoning refs
+  const historySavedRef = useRef(false);
+  const drivenDistanceMRef = useRef(0);
+  const prevTickPosRef = useRef<LatLng | null>(trip.origin);
+  const voteStatsRef = useRef({ total: 0, unanimous: 0, majority: 0, tie: 0 });
+  const providerWinsRef = useRef<Record<ProviderId, number>>({ tmap: 0, naver: 0, kakao: 0 });
+  const providerAgreesRef = useRef<Record<ProviderId, number>>({ tmap: 0, naver: 0, kakao: 0 });
+  const lastGoodFixRef = useRef<{ progressM: number; speedKmh: number; atMs: number } | null>(null);
+  const simTunnelElapsedSecRef = useRef(0);
+
   const [routes, setRoutes] = useState<NormalizedRoute[]>(trip.consensus.routes);
   const [waypoints, setWaypoints] = useState<WaypointInput[]>(trip.waypoints);
   const [activePref, setActivePref] = useState<RoutePreference>(trip.preference);
@@ -197,6 +219,16 @@ export function DriveHudScreen({
   const [extAppsOpen, setExtAppsOpen] = useState(false);
   const [simTunnel, setSimTunnel] = useState(false);
   const [gpsTunnelOrWeak, setGpsTunnelOrWeak] = useState(false);
+  const [deadReckoning, setDeadReckoning] = useState<{
+    active: boolean;
+    extrapolatedM: number;
+    speedKmh: number;
+    capped: boolean;
+  } | null>(null);
+  const [isLandscapeSplit, setIsLandscapeSplit] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(orientation: landscape) and (min-width: 600px) and (max-height: 540px)').matches;
+  });
   const [nowMs, setNowMs] = useState(() => Date.now());
   const topOverlayRef = useRef<HTMLDivElement | null>(null);
   const [measuredTopHeight, setMeasuredTopHeight] = useState(145);
@@ -244,23 +276,89 @@ export function DriveHudScreen({
   laneObsRef.current = capturedLaneObservations;
   simTunnelRef.current = simTunnel;
 
-  const followPadding = useMemo(() => FOLLOW_PADDING, []);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia(
+      '(orientation: landscape) and (min-width: 600px) and (max-height: 540px)',
+    );
+    const onChange = () => setIsLandscapeSplit(mq.matches);
+    onChange();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const followPadding = useMemo(() => {
+    if (!isLandscapeSplit) return FOLLOW_PADDING;
+    const leftPane =
+      typeof window !== 'undefined' ? Math.min(332, Math.round(window.innerWidth * 0.37)) : 312;
+    return { top: 24, bottom: 24, left: leftPane + 16, right: 56 };
+  }, [isLandscapeSplit]);
+
   const handleUserPan = useCallback(() => setFollowMode(false), []);
 
   const recordVoteWithStats = useCallback(
     (nextVote: NextTurnVote, trigger: TrackerTrigger, timestamp: number) => {
       onRecordVote(makeLogEntry(nextVote, trigger, timestamp));
-      setVoteStats((prev) => ({
-        total: prev.total + 1,
-        unanimous: prev.unanimous + (nextVote.status === 'UNANIMOUS' ? 1 : 0),
-        majority: prev.majority + (nextVote.status === 'MAJORITY' ? 1 : 0),
+      if (nextVote.winningProvider) {
+        providerWinsRef.current[nextVote.winningProvider] =
+          (providerWinsRef.current[nextVote.winningProvider] ?? 0) + 1;
+      }
+      for (const p of nextVote.agreeingProviders) {
+        providerAgreesRef.current[p] = (providerAgreesRef.current[p] ?? 0) + 1;
+      }
+      const nextStats = {
+        total: voteStatsRef.current.total + 1,
+        unanimous: voteStatsRef.current.unanimous + (nextVote.status === 'UNANIMOUS' ? 1 : 0),
+        majority: voteStatsRef.current.majority + (nextVote.status === 'MAJORITY' ? 1 : 0),
         tie:
-          prev.tie +
+          voteStatsRef.current.tie +
           (nextVote.status === 'TIE_3WAY' || nextVote.status === 'TIE_2WAY' ? 1 : 0),
-      }));
+      };
+      voteStatsRef.current = nextStats;
+      setVoteStats(nextStats);
     },
     [onRecordVote],
   );
+
+  const saveDriveHistoryOnce = useCallback(
+    (arrived: boolean) => {
+      if (historySavedRef.current) return;
+      const endedAt = Date.now();
+      const elapsedSec = Math.max(1, Math.round((endedAt - startedAtRef.current) / 1000));
+      const activeWinRoute =
+        routesRef.current.find((r) => r.provider === voteRef.current.winningProvider) ??
+        routesRef.current[0];
+      const plannedDistM = activeWinRoute?.summary.totalDistanceM ?? 0;
+      const distanceM = Math.round(
+        Math.max(drivenDistanceMRef.current, arrived ? plannedDistM : 0),
+      );
+      if (!arrived && distanceM < 200 && elapsedSec < 30) {
+        return;
+      }
+      historySavedRef.current = true;
+      onRecordDriveHistory({
+        id: `drive:${startedAtRef.current}:${endedAt}`,
+        startedAt: startedAtRef.current,
+        endedAt,
+        mode: settingsRef.current.mode,
+        driveMode,
+        originName: trip.originName || '출발지',
+        destinationName: trip.destinationName,
+        distanceM,
+        elapsedSec,
+        arrived,
+        voteCounts: { ...voteStatsRef.current },
+        providerWinCounts: { ...providerWinsRef.current },
+        providerAgreeCounts: { ...providerAgreesRef.current },
+      });
+    },
+    [driveMode, onRecordDriveHistory, trip.destinationName, trip.originName],
+  );
+
+  const handleExitDrive = useCallback(() => {
+    saveDriveHistoryOnce(false);
+    onExit();
+  }, [onExit, saveDriveHistoryOnce]);
 
   useEffect(() => {
     trackerRef.current.updateConfig({
@@ -353,6 +451,7 @@ export function DriveHudScreen({
       trip.consensus.routes[0];
     if (winRoute && winRoute.polyline.length >= 2) {
       setVehiclePos(winRoute.polyline[0]);
+      prevTickPosRef.current = winRoute.polyline[0];
       setHeadingDeg(bearingDeg(winRoute.polyline[0], winRoute.polyline[1]));
       void maybeRefreshDongAndSafety(winRoute.polyline[0], true);
     } else {
@@ -369,15 +468,17 @@ export function DriveHudScreen({
   const triggerArrivalOnce = useCallback(() => {
     if (arrivedTriggeredRef.current) return;
     arrivedTriggeredRef.current = true;
+    saveDriveHistoryOnce(true);
     setPlaying(false);
     setSpeedKmh(0);
+    setDeadReckoning(null);
     setHudNotice('목적지에 도착했습니다.');
     setArrivalOpen(true);
     playArrivalChime(settingsRef.current.soundEffectsEnabled);
     if (settingsRef.current.ttsEnabled) {
       speakArrivalKo(trip.destinationName);
     }
-  }, [trip.destinationName]);
+  }, [saveDriveHistoryOnce, trip.destinationName]);
 
   const reQueryConsensus = useCallback(
     async (
@@ -488,12 +589,42 @@ export function DriveHudScreen({
   const handleTick = useCallback(
     (pos: LatLng, heading: number, liveSpeedKmh: number, accuracyM?: number) => {
       const tickNow = Date.now();
+      if (prevTickPosRef.current) {
+        const deltaM = haversineDistanceM(prevTickPosRef.current, pos);
+        if (deltaM > 0 && deltaM <= 250) {
+          drivenDistanceMRef.current += deltaM;
+        }
+      }
+      prevTickPosRef.current = pos;
+
       setVehiclePos(pos);
       setHeadingDeg(heading);
       setSpeedKmh(liveSpeedKmh);
       if (liveSpeedKmh >= 10) {
         lastMovingRef.current = { speedKmh: liveSpeedKmh, atMs: tickNow };
       }
+
+      const isGoodFix = accuracyM === undefined || accuracyM <= 120;
+      if (isGoodFix) {
+        const targetProvider = pinnedProviderRef.current ?? voteRef.current.winningProvider;
+        const activeRoute =
+          routesRef.current.find((r) => r.provider === targetProvider) ?? routesRef.current[0];
+        if (activeRoute && activeRoute.polyline.length >= 2) {
+          const snap = snapPointToPolyline(
+            pos,
+            activeRoute.polyline,
+            activeRoute.cumulativeDistancesM,
+            activeRoute.summary.totalDurationSec,
+          );
+          lastGoodFixRef.current = {
+            progressM: snap.progressAlongRouteM,
+            speedKmh: liveSpeedKmh > 0 ? liveSpeedKmh : lastMovingRef.current.speedKmh,
+            atMs: tickNow,
+          };
+        }
+        setDeadReckoning((prev) => (prev ? null : prev));
+      }
+
       void maybeRefreshDongAndSafety(pos);
 
       const tick = trackerRef.current.onGpsTick(pos, tickNow, accuracyM, liveSpeedKmh);
@@ -527,7 +658,7 @@ export function DriveHudScreen({
     [maybeRefreshDongAndSafety, reQueryConsensus, triggerArrivalOnce],
   );
 
-  // Simulator 1 Hz loop (pauses cleanly when tab is hidden)
+  // Simulator 1 Hz loop (pauses cleanly when tab is hidden; uses tunnel dead-reckoning when simTunnel is ON)
   useEffect(() => {
     if (driveMode !== 'sim') return;
     if (!playing) {
@@ -551,6 +682,44 @@ export function DriveHudScreen({
 
       const stepM = 16 * speed;
       const approxKmh = Math.round(stepM * 3.6);
+
+      if (simTunnelRef.current) {
+        if (!lastGoodFixRef.current) {
+          lastGoodFixRef.current = {
+            progressM: simDistMRef.current,
+            speedKmh: approxKmh,
+            atMs: Date.now(),
+          };
+        }
+        simTunnelElapsedSecRef.current += speed;
+        const dr = computeTunnelDeadReckoning({
+          route: winRoute,
+          baseProgressM: lastGoodFixRef.current.progressM,
+          speedKmh: lastGoodFixRef.current.speedKmh,
+          elapsedMs: simTunnelElapsedSecRef.current * 1000,
+        });
+        if (dr.active) {
+          if (prevTickPosRef.current) {
+            const deltaM = haversineDistanceM(prevTickPosRef.current, dr.point);
+            if (deltaM > 0 && deltaM <= 250) drivenDistanceMRef.current += deltaM;
+          }
+          prevTickPosRef.current = dr.point;
+          simDistMRef.current = dr.progressAlongRouteM;
+          setVehiclePos(dr.point);
+          setHeadingDeg(dr.bearingDeg);
+          setSpeedKmh(dr.clampedSpeedKmh);
+          setDeadReckoning({
+            active: true,
+            extrapolatedM: dr.extrapolatedM,
+            speedKmh: dr.clampedSpeedKmh,
+            capped: dr.capped,
+          });
+          energyProfiler.recordGpsTick(false);
+          return;
+        }
+      }
+
+      simTunnelElapsedSecRef.current = 0;
       simDistMRef.current = Math.min(totalLen, simDistMRef.current + stepM);
       const interp = interpolateAlongPolyline(
         winRoute.polyline,
@@ -570,7 +739,7 @@ export function DriveHudScreen({
       }
 
       energyProfiler.recordGpsTick(false);
-      handleTick(nextPt, interp.bearingDeg, approxKmh, simTunnelRef.current ? 180 : 8);
+      handleTick(nextPt, interp.bearingDeg, approxKmh, 8);
     }, 1000);
 
     return () => window.clearInterval(id);
@@ -782,6 +951,28 @@ export function DriveHudScreen({
     });
   };
 
+  const handleMoveMidDriveWaypoint = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= waypoints.length) return;
+    const nextWps = [...waypoints];
+    [nextWps[idx], nextWps[target]] = [nextWps[target], nextWps[idx]];
+    setWaypoints(nextWps);
+    void reQueryConsensus('MANUAL', {
+      waypoints: nextWps,
+      customNotice: '경유지 순서 변경 — 재투표 완료',
+    });
+  };
+
+  const handleRemoveMidDriveWaypoint = (idx: number) => {
+    const removed = waypoints[idx];
+    const nextWps = waypoints.filter((_, i) => i !== idx);
+    setWaypoints(nextWps);
+    void reQueryConsensus('MANUAL', {
+      waypoints: nextWps,
+      customNotice: `경유지 "${removed?.name || idx + 1}" 건너뜀 — 재투표 완료`,
+    });
+  };
+
   const handleSwitchMidDrivePref = (pref: RoutePreference) => {
     if (pref === activePref) return;
     setActivePref(pref);
@@ -814,6 +1005,39 @@ export function DriveHudScreen({
     (lastMovingRef.current.speedKmh >= 15 && nowMs - lastMovingRef.current.atMs < 20_000);
   const inTunnel = simTunnel || (gpsTunnelOrWeak && recentlyMovingFast && hasTunnelRoadContext);
   const isWeakGpsOnly = gpsTunnelOrWeak && !inTunnel;
+
+  // Real-GPS 1 Hz tunnel dead-reckoning when GPS goes stale/weak inside a tunnel (never calls onGpsTick)
+  useEffect(() => {
+    if (driveMode !== 'gps' || !inTunnel) return;
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const lastGood = lastGoodFixRef.current;
+      if (!lastGood) return;
+      const elapsedSec = (Date.now() - lastGood.atMs) / 1000;
+      if (elapsedSec < 3) return;
+      const targetProvider = pinnedProviderRef.current ?? voteRef.current.winningProvider;
+      const activeRoute =
+        routesRef.current.find((r) => r.provider === targetProvider) ?? routesRef.current[0];
+      if (!activeRoute || activeRoute.polyline.length < 2) return;
+      const dr = computeTunnelDeadReckoning({
+        route: activeRoute,
+        baseProgressM: lastGood.progressM,
+        speedKmh: lastGood.speedKmh,
+        elapsedMs: elapsedSec * 1000,
+      });
+      if (!dr.active || dr.extrapolatedM <= 0) return;
+      setVehiclePos(dr.point);
+      setHeadingDeg(dr.bearingDeg);
+      setSpeedKmh(dr.clampedSpeedKmh);
+      setDeadReckoning({
+        active: true,
+        extrapolatedM: dr.extrapolatedM,
+        speedKmh: dr.clampedSpeedKmh,
+        capped: dr.capped,
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [driveMode, inTunnel]);
 
   const effectiveTheme: 'day' | 'night' =
     settings.themeMode === 'day'
@@ -1050,7 +1274,11 @@ export function DriveHudScreen({
         {inTunnel && (
           <div className="hud-tunnel-pill" role="status">
             <Radio size={13} color="#f87171" />
-            <span>터널 주행중 · GPS 이탈 보호</span>
+            <span>
+              {deadReckoning?.active
+                ? `터널 추정 주행중 (+${formatDistanceKo(deadReckoning.extrapolatedM)} · ${deadReckoning.speedKmh} km/h)`
+                : '터널 주행중 · GPS 이탈 보호'}
+            </span>
           </div>
         )}
 
@@ -1084,39 +1312,61 @@ export function DriveHudScreen({
             }}
             onToggleForceTie={handleToggleForceTie}
             onToggleOutage={handleToggleOutage}
-            onToggleTunnel={() => setSimTunnel((t) => !t)}
+            onToggleTunnel={() =>
+              setSimTunnel((t) => {
+                const next = !t;
+                if (!next) {
+                  simTunnelElapsedSecRef.current = 0;
+                  setDeadReckoning(null);
+                }
+                return next;
+              })
+            }
           />
         )}
 
         <div className="hud-dock-card slim">
           <div className="row-between" style={{ gap: 8 }}>
-            <button type="button" className="hud-end-btn slim" onClick={onExit}>
+            <button type="button" className="hud-end-btn slim" onClick={handleExitDrive}>
               안내종료
             </button>
             <div style={{ textAlign: 'right', flex: 1, minWidth: 0 }}>
-              <div className="row" style={{ justifyContent: 'flex-end', gap: 5, flexWrap: 'nowrap' }}>
-                <strong className="tabular" style={{ fontSize: 17 }}>
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'nowrap' }}>
+                <strong className="tabular" style={{ fontSize: 16.5, whiteSpace: 'nowrap' }}>
                   {formatArrivalClockKo(effectiveVote.remainingDurationSec, nowMs)}
                 </strong>
-                <span className="tabular" style={{ fontSize: 14, fontWeight: 700 }}>
+                <span className="tabular" style={{ fontSize: 13.5, fontWeight: 700, whiteSpace: 'nowrap' }}>
                   {formatDistanceKo(effectiveVote.remainingDistanceM)}
                 </span>
-                {wakeLocked && (
-                  <span className="pill" style={{ fontSize: 9.5, padding: '1px 5px' }}>
-                    <Moon size={9} /> 유지
-                  </span>
-                )}
               </div>
               <div
-                className="muted tabular"
+                className="row"
                 style={{
-                  fontSize: 11.5,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  justifyContent: 'flex-end',
+                  gap: 4,
+                  minWidth: 0,
                 }}
               >
-                {formatDurationKo(effectiveVote.remainingDurationSec)} 남음 · {trip.destinationName}
+                <span
+                  className="muted tabular"
+                  style={{
+                    fontSize: 11,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {formatDurationKo(effectiveVote.remainingDurationSec)} 남음 · {trip.destinationName}
+                </span>
+                {wakeLocked && (
+                  <span
+                    className="pill"
+                    style={{ fontSize: 9, padding: '0 4px', flexShrink: 0, whiteSpace: 'nowrap' }}
+                    title="주행 중 화면 꺼짐 방지 활성"
+                  >
+                    <Moon size={8} /> 유지
+                  </span>
+                )}
               </div>
             </div>
             <div className="row" style={{ gap: 4, flexShrink: 0 }}>
@@ -1222,6 +1472,47 @@ export function DriveHudScreen({
                   );
                 })}
               </div>
+              {waypoints.length > 0 && (
+                <div className="hud-wp-row" role="group" aria-label="주행 중 경유지 순서 조정 및 건너뛰기">
+                  {waypoints.map((wp, idx) => (
+                    <span key={`${wp.lat}-${wp.lng}-${idx}`} className="hud-wp-chip">
+                      <strong style={{ color: '#818cf8' }}>경유{idx + 1}</strong>
+                      <span>{wp.name || `${wp.lat.toFixed(3)},${wp.lng.toFixed(3)}`}</span>
+                      {waypoints.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            className="hud-wp-btn"
+                            disabled={loading || idx === 0}
+                            aria-label={`경유지 ${idx + 1} 앞으로`}
+                            onClick={() => handleMoveMidDriveWaypoint(idx, -1)}
+                          >
+                            <ArrowLeft size={10} />
+                          </button>
+                          <button
+                            type="button"
+                            className="hud-wp-btn"
+                            disabled={loading || idx === waypoints.length - 1}
+                            aria-label={`경유지 ${idx + 1} 뒤로`}
+                            onClick={() => handleMoveMidDriveWaypoint(idx, 1)}
+                          >
+                            <ArrowRight size={10} />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="hud-wp-btn"
+                        disabled={loading}
+                        aria-label={`경유지 ${idx + 1} 건너뛰기`}
+                        onClick={() => handleRemoveMidDriveWaypoint(idx)}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1261,7 +1552,7 @@ export function DriveHudScreen({
         voteCounts={voteStats}
         savedFavorite={isDestinationFavorite}
         onSaveFavorite={onSaveDestinationFavorite}
-        onFinish={onExit}
+        onFinish={handleExitDrive}
       />
     </div>
   );

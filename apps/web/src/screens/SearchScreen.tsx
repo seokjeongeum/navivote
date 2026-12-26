@@ -11,6 +11,8 @@ import {
 
 const EMPTY_ROUTES: NormalizedRoute[] = [];
 import {
+  ArrowLeft,
+  ArrowRight,
   Briefcase,
   Clock,
   Edit3,
@@ -36,14 +38,25 @@ import {
   type FavoriteEditorDraft,
 } from '../components/FavoriteEditorModal';
 import { MapCanvas } from '../components/MapCanvas';
-import { reverseGeocode, searchPlaces } from '../services/apiClient';
-import { formatDistanceKo, PREFERENCE_LABEL_KO } from '../services/format';
+import { requestConsensus, reverseGeocode, searchPlaces } from '../services/apiClient';
+import {
+  formatArrivalClockKo,
+  formatDistanceKo,
+  formatDurationKo,
+  PREFERENCE_LABEL_KO,
+} from '../services/format';
 import { getCurrentPlatformPosition, isNativeRuntime } from '../services/platform';
-import { isFavoriteRegistered } from '../services/storage';
+import {
+  buildFavoriteEtaCacheKey,
+  isFavoriteRegistered,
+  loadFavoriteEtaCache,
+  saveFavoriteEtaCache,
+} from '../services/storage';
 import { isVoiceSearchSupported, startKoreanVoiceSearch } from '../services/voiceSearch';
 import type {
   AppSettings,
   DriveMode,
+  FavoriteEtaSnapshot,
   FavoritePlace,
   HealthResponse,
   RecentPlace,
@@ -125,6 +138,123 @@ export function SearchScreen({
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
   const stopVoiceRef = useRef<(() => void) | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [favEtas, setFavEtas] = useState<Record<string, FavoriteEtaSnapshot>>(() =>
+    loadFavoriteEtaCache(),
+  );
+  const [loadingFavEtas, setLoadingFavEtas] = useState(false);
+
+  const homeWorkFavorites = useMemo(
+    () =>
+      favorites
+        .filter(
+          (f): f is FavoritePlace & { location: LatLng } =>
+            (f.slot === 'home' || f.slot === 'work') &&
+            isFavoriteRegistered(f) &&
+            f.location !== null,
+        )
+        .slice(0, 2),
+    [favorites],
+  );
+  const homeWorkSig = useMemo(
+    () =>
+      homeWorkFavorites
+        .map((f) => `${f.slot}:${f.location.lat.toFixed(4)},${f.location.lng.toFixed(4)}`)
+        .join('|'),
+    [homeWorkFavorites],
+  );
+  const originGridKey = `${Math.round(origin.lat / 0.005)}:${Math.round(origin.lng / 0.005)}`;
+
+  const refreshFavoriteEtas = useCallback(
+    async (force = false) => {
+      if (!health || homeWorkFavorites.length === 0) return;
+      if (settings.mode === 'live' && !Object.values(health.providers).some(Boolean)) return;
+
+      const cached = loadFavoriteEtaCache();
+      const targets = homeWorkFavorites
+        .map((fav) => ({
+          fav,
+          cacheKey: buildFavoriteEtaCacheKey(settings.mode, origin, fav.location),
+        }))
+        .filter((item) => force || !cached[item.cacheKey]);
+
+      if (targets.length === 0) {
+        setFavEtas(cached);
+        return;
+      }
+
+      setLoadingFavEtas(true);
+      try {
+        const settled = await Promise.allSettled(
+          targets.map(async ({ fav, cacheKey }) => {
+            const res = await requestConsensus({
+              apiBaseUrl: settings.apiBaseUrl,
+              origin,
+              destination: fav.location,
+              preference: settings.preference,
+              mode: settings.mode,
+              tieBreakerPolicy: settings.tieBreakerPolicy,
+              priorityOrder: settings.priorityOrder,
+            });
+            if (res.routes.length === 0) return null;
+            const primary =
+              res.routes.find((r) => r.provider === res.vote.winningProvider) ?? res.routes[0];
+            return {
+              cacheKey,
+              snapshot: {
+                durationSec: primary.summary.totalDurationSec,
+                distanceM: primary.summary.totalDistanceM,
+                status: res.vote.status,
+                agreeingCount: res.vote.agreeingProviders.length,
+                activeCount: res.routes.length,
+                fetchedAt: Date.now(),
+              } satisfies FavoriteEtaSnapshot,
+            };
+          }),
+        );
+
+        const nextCache: Record<string, FavoriteEtaSnapshot> = { ...cached };
+        let updated = false;
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled' && outcome.value) {
+            nextCache[outcome.value.cacheKey] = outcome.value.snapshot;
+            updated = true;
+          }
+        }
+        if (updated) {
+          saveFavoriteEtaCache(nextCache);
+          setFavEtas(nextCache);
+        }
+      } finally {
+        setLoadingFavEtas(false);
+      }
+    },
+    [
+      health,
+      homeWorkFavorites,
+      origin,
+      settings.apiBaseUrl,
+      settings.mode,
+      settings.preference,
+      settings.priorityOrder,
+      settings.tieBreakerPolicy,
+    ],
+  );
+
+  useEffect(() => {
+    if (!health || !homeWorkSig) return;
+    void refreshFavoriteEtas(false);
+  }, [health, homeWorkSig, originGridKey, settings.mode, settings.preference, refreshFavoriteEtas]);
+
+  const moveWaypoint = (idx: number, delta: -1 | 1) => {
+    setWaypoints((prev) => {
+      const target = idx + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  };
 
   const locateCurrentOrigin = useCallback(async () => {
     setLocatingOrigin(true);
@@ -654,9 +784,45 @@ export function SearchScreen({
         {waypoints.length > 0 && (
           <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
             {waypoints.map((wp, idx) => (
-              <span key={`${wp.lat}-${wp.lng}-${idx}`} className="pill" style={{ gap: 6, padding: '4px 8px' }}>
+              <span key={`${wp.lat}-${wp.lng}-${idx}`} className="pill" style={{ gap: 5, padding: '4px 8px' }}>
                 <strong style={{ color: '#818cf8' }}>{idx + 1}</strong>
                 <span>{wp.name || `${wp.lat.toFixed(3)},${wp.lng.toFixed(3)}`}</span>
+                {waypoints.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        padding: 0,
+                        cursor: idx === 0 ? 'default' : 'pointer',
+                        opacity: idx === 0 ? 0.35 : 0.9,
+                        display: 'flex',
+                      }}
+                      aria-label={`경유지 ${idx + 1} 앞으로 이동`}
+                      onClick={() => moveWaypoint(idx, -1)}
+                    >
+                      <ArrowLeft size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === waypoints.length - 1}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        padding: 0,
+                        cursor: idx === waypoints.length - 1 ? 'default' : 'pointer',
+                        opacity: idx === waypoints.length - 1 ? 0.35 : 0.9,
+                        display: 'flex',
+                      }}
+                      aria-label={`경유지 ${idx + 1} 뒤로 이동`}
+                      onClick={() => moveWaypoint(idx, 1)}
+                    >
+                      <ArrowRight size={11} />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex' }}
@@ -774,6 +940,18 @@ export function SearchScreen({
         <div className="row-between" style={{ marginBottom: 8 }}>
           <p className="section-label" style={{ margin: 0 }}>자주 가는 곳</p>
           <div className="row" style={{ gap: 5 }}>
+            {homeWorkFavorites.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={loadingFavEtas}
+                style={{ minHeight: 26, padding: '0 8px', fontSize: 11 }}
+                title="집/회사 예상 소요시간 새로고침 (5분 캐시)"
+                onClick={() => void refreshFavoriteEtas(true)}
+              >
+                <RefreshCw size={11} className={loadingFavEtas ? 'spin' : undefined} /> ETA
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm"
@@ -805,6 +983,11 @@ export function SearchScreen({
         <div className="favorites-grid">
           {favorites.map((fav, idx) => {
             const registered = isFavoriteRegistered(fav);
+            const isHomeOrWork = fav.slot === 'home' || fav.slot === 'work';
+            const favEta =
+              registered && isHomeOrWork
+                ? favEtas[buildFavoriteEtaCacheKey(settings.mode, origin, fav.location)]
+                : undefined;
             return (
               <div key={fav.id ?? `${fav.slot}-${idx}`} className="favorite-item-wrap">
                 <button
@@ -865,6 +1048,11 @@ export function SearchScreen({
                           ? fav.name
                           : '+ 탭하여 등록'}
                     </span>
+                    {!editingFavorites && favEta && (
+                      <span className="fav-eta-pill tabular">
+                        {formatDurationKo(favEta.durationSec)} · {formatArrivalClockKo(favEta.durationSec)}
+                      </span>
+                    )}
                   </span>
                 </button>
                 {editingFavorites && fav.slot === 'custom' && (

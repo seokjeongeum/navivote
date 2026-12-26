@@ -1,11 +1,22 @@
 import { DEFAULT_PRIORITY_ORDER, type LatLng } from '@navivote/consensus';
-import type { AppSettings, DiagChecklist, FavoritePlace, RecentPlace, VoteLogEntry } from '../types/app';
+import type {
+  ApiMode,
+  AppSettings,
+  DiagChecklist,
+  DriveHistoryEntry,
+  FavoriteEtaSnapshot,
+  FavoritePlace,
+  RecentPlace,
+  VoteLogEntry,
+} from '../types/app';
 
 const KEYS = {
   settings: 'navivote:settings:v1',
   favorites: 'navivote:favorites:v1',
   recents: 'navivote:recents:v1',
   voteLog: 'navivote:vote-log:v1',
+  driveHistory: 'navivote:drive-history:v1',
+  favoriteEtaCache: 'navivote:fav-eta-cache:v1',
   diagChecklist: 'navivote:diag-checklist:v1',
 } as const;
 
@@ -226,4 +237,75 @@ export function loadDiagChecklist(): DiagChecklist {
 
 export function saveDiagChecklist(checklist: DiagChecklist): void {
   safeWrite(KEYS.diagChecklist, checklist);
+}
+
+export function loadDriveHistory(): DriveHistoryEntry[] {
+  const saved = safeRead<DriveHistoryEntry[]>(KEYS.driveHistory, []);
+  return Array.isArray(saved) ? saved : [];
+}
+
+export function appendDriveHistory(entry: DriveHistoryEntry): DriveHistoryEntry[] {
+  const next = [entry, ...loadDriveHistory()].slice(0, 50);
+  safeWrite(KEYS.driveHistory, next);
+  return next;
+}
+
+export function clearDriveHistory(): DriveHistoryEntry[] {
+  safeWrite(KEYS.driveHistory, []);
+  return [];
+}
+
+export function downloadDriveHistoryJson(entries: DriveHistoryEntry[]): void {
+  const blob = new Blob([JSON.stringify(entries, null, 2)], {
+    type: 'application/json;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `navivote-drives-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export const FAVORITE_ETA_CACHE_TTL_MS = 5 * 60_000;
+
+export function buildFavoriteEtaCacheKey(
+  mode: ApiMode,
+  origin: LatLng,
+  destination: LatLng,
+): string {
+  // Quantize origin to ~500m grid (0.005 deg) so slight GPS drift reuses 5-minute ETA cache
+  const oLat = (Math.round(origin.lat / 0.005) * 0.005).toFixed(3);
+  const oLng = (Math.round(origin.lng / 0.005) * 0.005).toFixed(3);
+  const dLat = destination.lat.toFixed(4);
+  const dLng = destination.lng.toFixed(4);
+  return `${mode}:${oLat},${oLng}->${dLat},${dLng}`;
+}
+
+export function loadFavoriteEtaCache(
+  nowMs = Date.now(),
+): Record<string, FavoriteEtaSnapshot> {
+  const raw = safeRead<Record<string, FavoriteEtaSnapshot>>(KEYS.favoriteEtaCache, {});
+  const valid: Record<string, FavoriteEtaSnapshot> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v && typeof v.fetchedAt === 'number' && nowMs - v.fetchedAt < FAVORITE_ETA_CACHE_TTL_MS) {
+      valid[k] = v;
+    }
+  }
+  return valid;
+}
+
+export function saveFavoriteEtaCache(
+  entries: Record<string, FavoriteEtaSnapshot>,
+  nowMs = Date.now(),
+): void {
+  const pruned: Record<string, FavoriteEtaSnapshot> = {};
+  const list = Object.entries(entries)
+    .filter(([, v]) => v && nowMs - v.fetchedAt < FAVORITE_ETA_CACHE_TTL_MS)
+    .sort((a, b) => b[1].fetchedAt - a[1].fetchedAt)
+    .slice(0, 12);
+  for (const [k, v] of list) {
+    pruned[k] = v;
+  }
+  safeWrite(KEYS.favoriteEtaCache, pruned);
 }

@@ -3,6 +3,14 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  define: {
+    __NAVIVOTE_APP_VERSION__: JSON.stringify(
+      process.env.VITE_APP_VERSION || '1.0.0-web',
+    ),
+    __NAVIVOTE_BUILD_SHA__: JSON.stringify(
+      (process.env.VITE_BUILD_SHA || process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7),
+    ),
+  },
   resolve: {
     dedupe: ['react', 'react-dom'],
   },
