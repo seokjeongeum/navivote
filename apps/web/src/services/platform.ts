@@ -325,7 +325,8 @@ export function shouldSendLiveActivityUpdate(
     prev.maneuverCode !== next.maneuverCode ||
     prev.primaryRoadName !== next.primaryRoadName ||
     prev.remainingMinutesText !== next.remainingMinutesText ||
-    prev.highwayHint !== next.highwayHint
+    prev.highwayHint !== next.highwayHint ||
+    (prev.trafficBar === '' && next.trafficBar !== '')
   ) {
     return true;
   }
@@ -494,6 +495,7 @@ export async function runLiveActivitySmokeTest(
             maneuverCode: 'LEFT',
             laneSummary: '2~4차로 권장',
             highwayHint: '서울톨게이트 2.4km',
+            trafficBar: 'S:45|W:35|C:20',
           }
         : {
             statusLabel: '2/3 다수결',
@@ -511,6 +513,7 @@ export async function runLiveActivitySmokeTest(
             maneuverCode: 'RIGHT',
             laneSummary: '우측 2차로 권장',
             highwayHint: '판교IC 1.1km',
+            trafficBar: 'S:60|W:25|C:15',
           };
 
     if (action === 'start') {

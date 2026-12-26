@@ -81,10 +81,27 @@ public class NaviVoteLiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
         ])
     }
 
+    #if canImport(ActivityKit)
+    @available(iOS 16.2, *)
+    private func resolveActiveActivity() -> Activity<NaviVoteActivityAttributes>? {
+        if let box = currentActivityBox as? Activity<NaviVoteActivityAttributes>,
+           box.activityState == .active || box.activityState == .stale {
+            return box
+        }
+        if let existing = Activity<NaviVoteActivityAttributes>.activities.first(where: {
+            $0.activityState == .active || $0.activityState == .stale
+        }) {
+            currentActivityBox = existing
+            return existing
+        }
+        return nil
+    }
+    #endif
+
     @objc func updateActivity(_ call: CAPPluginCall) {
         #if canImport(ActivityKit)
         if #available(iOS 16.2, *),
-           let activity = currentActivityBox as? Activity<NaviVoteActivityAttributes> {
+           let activity = resolveActiveActivity() {
             let stateDict = call.getObject("state") ?? [:]
             let contentState = Self.parseState(stateDict)
             Task {
@@ -99,10 +116,17 @@ public class NaviVoteLiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func endActivity(_ call: CAPPluginCall) {
         #if canImport(ActivityKit)
-        if #available(iOS 16.2, *),
-           let activity = currentActivityBox as? Activity<NaviVoteActivityAttributes> {
+        if #available(iOS 16.2, *) {
+            let targets = Activity<NaviVoteActivityAttributes>.activities
+            guard !targets.isEmpty else {
+                currentActivityBox = nil
+                call.resolve(["ended": false])
+                return
+            }
             Task {
-                await activity.end(nil, dismissalPolicy: .immediate)
+                for existing in targets {
+                    await existing.end(nil, dismissalPolicy: .immediate)
+                }
                 self.currentActivityBox = nil
                 call.resolve(["ended": true])
             }
@@ -130,7 +154,8 @@ public class NaviVoteLiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
             kakaoSummary: dict["kakaoSummary"] as? String ?? "-",
             maneuverCode: dict["maneuverCode"] as? String ?? "STRAIGHT",
             laneSummary: dict["laneSummary"] as? String ?? "",
-            highwayHint: dict["highwayHint"] as? String ?? ""
+            highwayHint: dict["highwayHint"] as? String ?? "",
+            trafficBar: dict["trafficBar"] as? String ?? ""
         )
     }
     #endif

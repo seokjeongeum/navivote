@@ -10,10 +10,18 @@ import type {
 } from './types';
 
 const TUNNEL_OR_UNDERPASS_RE = /(지하차도|터널|지하도)/u;
+const GENERIC_ROAD_PLACEHOLDER_RE = /^(교차로|이름\s*없음|무명도로|일반도로|미지정도로|도로)$/u;
 
 /** Detects Korean tunnel or underpass guide text (e.g., 청계산 지하차도, 청명터널). */
 export function isTunnelOrUnderpassText(roadName: string, instruction: string): boolean {
   return TUNNEL_OR_UNDERPASS_RE.test(`${roadName} ${instruction}`);
+}
+
+/** Strips meaningless placeholder road labels returned by providers (e.g., TMAP "교차로"). */
+export function sanitizeRoadName(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || GENERIC_ROAD_PLACEHOLDER_RE.test(trimmed)) return '';
+  return trimmed;
 }
 
 const HIGHWAY_LIKE_RE = /(고속도로|순환대로|간선|대로|IC|JC)/u;
@@ -352,7 +360,7 @@ export function normalizeTmapRoute(
 
     const maneuver =
       entry.props.pointType === 'EP' ? 'DESTINATION' : mapTmapTurnType(turnType);
-    const roadName = entry.props.roadName || entry.props.name || '';
+    const roadName = sanitizeRoadName(entry.props.roadName) || sanitizeRoadName(entry.props.name);
     const instruction = entry.props.description || roadName || maneuver;
 
     steps.push({

@@ -5,10 +5,12 @@ import {
 } from '@capacitor/core';
 import {
   maneuverToKo,
+  sanitizeRoadName,
   type NextTurnVote,
   type NormalizedRoute,
   type ProviderId,
   type ProviderLaneObservation,
+  type TrafficLevel,
 } from '@navivote/consensus';
 
 export interface LiveActivityStatePayload {
@@ -27,6 +29,7 @@ export interface LiveActivityStatePayload {
   maneuverCode: string;
   laneSummary: string;
   highwayHint: string;
+  trafficBar: string;
 }
 
 export interface NaviVoteLiveActivityPlugin {
@@ -370,6 +373,92 @@ function formatClockCompact(nowMs: number, remainingSec: number): string {
   return `${period} ${h12}:${min}`;
 }
 
+function trafficLevelToCode(level: TrafficLevel): 'S' | 'W' | 'C' | 'U' {
+  switch (level) {
+    case 'SMOOTH':
+      return 'S';
+    case 'SLOW':
+      return 'W';
+    case 'CONGESTED':
+      return 'C';
+    default:
+      return 'U';
+  }
+}
+
+/**
+ * Encodes route traffic segments into a compact pipe-separated spec (e.g. "S:41|W:52|C:7")
+ * well below iOS ActivityKit's 4 KB ContentState limit. Percentages are integers summing to 100.
+ */
+export function encodeTrafficBar(route?: NormalizedRoute, maxSegments = 14): string {
+  const segs = route?.trafficSegments;
+  if (!segs || segs.length === 0) return '';
+
+  const merged: Array<{ code: 'S' | 'W' | 'C' | 'U'; span: number }> = [];
+  for (const s of segs) {
+    const span = Math.max(0, s.endRatio - s.startRatio);
+    if (span <= 0) continue;
+    const code = trafficLevelToCode(s.level);
+    const prev = merged[merged.length - 1];
+    if (prev && prev.code === code) {
+      prev.span += span;
+    } else {
+      merged.push({ code, span });
+    }
+  }
+  if (merged.length === 0) return '';
+
+  while (merged.length > Math.max(1, maxSegments)) {
+    let minIdx = 0;
+    for (let i = 1; i < merged.length; i += 1) {
+      if (merged[i].span < merged[minIdx].span) minIdx = i;
+    }
+    const [removed] = merged.splice(minIdx, 1);
+    const targetIdx =
+      minIdx === 0
+        ? 0
+        : minIdx >= merged.length
+          ? merged.length - 1
+          : merged[minIdx - 1].span <= merged[minIdx].span
+            ? minIdx - 1
+            : minIdx;
+    merged[targetIdx].span += removed.span;
+    // Re-collapse if merging created adjacent same-code spans
+    for (let i = merged.length - 1; i > 0; i -= 1) {
+      if (merged[i].code === merged[i - 1].code) {
+        merged[i - 1].span += merged[i].span;
+        merged.splice(i, 1);
+      }
+    }
+  }
+
+  const totalSpan = merged.reduce((acc, item) => acc + item.span, 0);
+  if (totalSpan <= 0) return '';
+
+  const rawPcts = merged.map((item) => (item.span / totalSpan) * 100);
+  const rounded = rawPcts.map((v) => Math.floor(v));
+  let remainder = 100 - rounded.reduce((acc, v) => acc + v, 0);
+  const order = rawPcts
+    .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let k = 0; k < order.length && remainder > 0; k += 1) {
+    rounded[order[k].i] += 1;
+    remainder -= 1;
+  }
+
+  const compact: Array<{ code: 'S' | 'W' | 'C' | 'U'; pct: number }> = [];
+  for (let i = 0; i < merged.length; i += 1) {
+    if (rounded[i] <= 0) continue;
+    const prev = compact[compact.length - 1];
+    if (prev && prev.code === merged[i].code) {
+      prev.pct += rounded[i];
+    } else {
+      compact.push({ code: merged[i].code, pct: rounded[i] });
+    }
+  }
+  return compact.map((c) => `${c.code}:${c.pct}`).join('|');
+}
+
 export function buildLiveActivityState(params: {
   vote: NextTurnVote;
   routes: NormalizedRoute[];
@@ -409,12 +498,14 @@ export function buildLiveActivityState(params: {
 
   const laneSummary = (params.laneSummary ?? vote.laneVote?.summaryKo ?? '').trim();
   const highwayHint = (params.highwayHint ?? '').trim();
+  const winningRoute =
+    routes.find((r) => r.provider === vote.winningProvider) ?? routes[0];
 
   return {
     statusLabel,
     primaryManeuver: maneuverToKo(vote.maneuver),
     primaryDistanceText: formatDistCompact(vote.distanceToTurnM),
-    primaryRoadName: vote.roadName || '진행 방향',
+    primaryRoadName: sanitizeRoadName(vote.roadName),
     secondaryHint,
     arrivalClockKo: formatClockCompact(nowMs, remainingDurationSec),
     remainingDistanceText: formatDistCompact(remainingDistanceM),
@@ -426,6 +517,7 @@ export function buildLiveActivityState(params: {
     maneuverCode: vote.maneuver,
     laneSummary,
     highwayHint,
+    trafficBar: encodeTrafficBar(winningRoute),
   };
 }
 

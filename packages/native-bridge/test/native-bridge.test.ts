@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { NextTurnVote } from '@navivote/consensus';
+import type { NextTurnVote, NormalizedRoute } from '@navivote/consensus';
 import {
   buildLiveActivityState,
   computeBatteryDrainRatePerHour,
+  encodeTrafficBar,
   NaviVoteAudioPrompt,
   NaviVoteBackgroundLocation,
   NaviVoteDevicePower,
@@ -34,6 +35,7 @@ test('Web fallbacks return safe non-throwing defaults', async () => {
       maneuverCode: 'LEFT',
       laneSummary: '2~3차로 권장',
       highwayHint: '서울톨게이트 1.8km',
+      trafficBar: 'S:50|W:35|C:15',
     },
   });
   assert.equal(started.started, false);
@@ -205,4 +207,79 @@ test('NaviVoteDevicePower Web fallback and computeBatteryDrainRatePerHour work c
 
   const handle = await NaviVoteDevicePower.addListener('powerStateChanged', () => {});
   await handle.remove();
+});
+
+test('encodeTrafficBar merges adjacent spans, caps segment count, sums to 100, and strips 교차로', () => {
+  assert.equal(encodeTrafficBar(undefined), '');
+
+  const makeRoute = (segments: NonNullable<NormalizedRoute['trafficSegments']>): NormalizedRoute => ({
+    provider: 'tmap',
+    preference: 'RECOMMENDED',
+    fetchedAt: 1000,
+    summary: { totalDistanceM: 10000, totalDurationSec: 1200, tollFareKrw: 0 },
+    polyline: [],
+    cumulativeDistancesM: [],
+    steps: [],
+    trafficSegments: segments,
+  });
+
+  const bar = encodeTrafficBar(
+    makeRoute([
+      { startRatio: 0, endRatio: 0.2, level: 'SMOOTH' },
+      { startRatio: 0.2, endRatio: 0.41, level: 'SMOOTH' },
+      { startRatio: 0.41, endRatio: 0.93, level: 'SLOW' },
+      { startRatio: 0.93, endRatio: 1.0, level: 'CONGESTED' },
+    ]),
+  );
+  assert.equal(bar, 'S:41|W:52|C:7');
+
+  // Stress cap with 24 alternating spans -> capped at <= 14 and percentages sum to 100
+  const many = Array.from({ length: 24 }, (_, i) => ({
+    startRatio: i / 24,
+    endRatio: (i + 1) / 24,
+    level: (i % 3 === 0 ? 'SMOOTH' : i % 3 === 1 ? 'SLOW' : 'CONGESTED') as
+      | 'SMOOTH'
+      | 'SLOW'
+      | 'CONGESTED',
+  }));
+  const capped = encodeTrafficBar(makeRoute(many), 14);
+  const parts = capped.split('|');
+  assert.ok(parts.length <= 14 && parts.length > 0);
+  const sum = parts.reduce((acc, p) => acc + Number(p.split(':')[1]), 0);
+  assert.equal(sum, 100);
+
+  const voteWithPlaceholder: NextTurnVote = {
+    status: 'MAJORITY',
+    tieBreakReason: 'NONE',
+    winningProvider: 'tmap',
+    agreeingProviders: ['tmap', 'kakao'],
+    dissentingProviders: ['naver'],
+    offlineProviders: [],
+    decisionPoint: { lat: 37.2, lng: 127.1 },
+    anchorDistanceAheadM: 52,
+    maneuver: 'LEFT',
+    bucket: 'LEFT',
+    distanceToTurnM: 52,
+    remainingDistanceM: 15100,
+    remainingDurationSec: 1980,
+    roadName: '교차로',
+    instruction: '좌회전',
+    providerVotes: [],
+    clusters: [],
+    summaryKo: '2/3 다수결',
+  };
+  const state = buildLiveActivityState({
+    vote: voteWithPlaceholder,
+    routes: [
+      makeRoute([
+        { startRatio: 0, endRatio: 0.4, level: 'SMOOTH' },
+        { startRatio: 0.4, endRatio: 1.0, level: 'SLOW' },
+      ]),
+    ],
+    remainingDistanceM: 15100,
+    remainingDurationSec: 1980,
+    progressRatio: 0.003,
+  });
+  assert.equal(state.primaryRoadName, '');
+  assert.equal(state.trafficBar, 'S:40|W:60');
 });

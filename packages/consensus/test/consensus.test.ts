@@ -1415,4 +1415,53 @@ describe('Phase 18 voice commands & TSP waypoint optimizer', () => {
     assert.equal(route.trafficSegments[1].level, 'SLOW');
     assert.equal(route.trafficSegments[2].level, 'CONGESTED');
   });
+
+  it('Phase 26: strips generic TMAP roadName placeholders while preserving real road names', () => {
+    const raw = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [127.1, 37.2] },
+          properties: { totalDistance: 1200, totalTime: 180, totalFare: 0, pointType: 'SP' },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: [[127.1, 37.2], [127.105, 37.2]] },
+          properties: { distance: 500, time: 60 },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [127.105, 37.2] },
+          properties: { turnType: 12, name: '교차로', description: '좌회전', distance: 500, time: 60 },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: [[127.105, 37.2], [127.11, 37.2]] },
+          properties: { distance: 400, time: 50 },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [127.11, 37.2] },
+          properties: {
+            turnType: 13,
+            roadName: '이름 없음',
+            name: '동탄신리천로',
+            description: '우회전',
+            distance: 400,
+            time: 50,
+          },
+        },
+        {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [127.112, 37.2] },
+          properties: { pointType: 'EP', name: '도착지', description: '도착', distance: 200, time: 30 },
+        },
+      ],
+    };
+
+    const route = normalizeTmapRoute(raw, 'RECOMMENDED', 1_000);
+    assert.equal(route.steps[0].roadName, '');
+    assert.equal(route.steps[1].roadName, '동탄신리천로');
+  });
 });
