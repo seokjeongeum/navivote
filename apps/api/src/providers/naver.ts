@@ -44,7 +44,7 @@ export async function fetchNaverRoute(
   if (waypoints && waypoints.length > 0) {
     url.searchParams.set(
       'waypoints',
-      waypoints.slice(0, 3).map((w) => `${w.lng},${w.lat}`).join('|'),
+      waypoints.slice(0, 5).map((w) => `${w.lng},${w.lat}`).join('|'),
     );
   }
   url.searchParams.set('option', option);
@@ -62,6 +62,15 @@ export async function fetchNaverRoute(
     },
     config.providerTimeoutMs,
   );
+
+  const payload = raw as { code?: number; message?: string } | null;
+  if (payload && typeof payload.code === 'number' && payload.code !== 0) {
+    throw new ProviderRequestError({
+      provider: 'naver',
+      code: 'NO_ROUTE',
+      message: `NAVER 경로 탐색 실패 (code ${payload.code}): ${payload.message ?? '결과 없음'}`,
+    });
+  }
 
   try {
     return normalizeNaverRoute(raw, preference, Date.now(), option);

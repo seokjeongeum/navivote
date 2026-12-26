@@ -811,12 +811,22 @@ export function DiagnosticsScreen({
               background: 'rgba(6,78,59,0.28)',
               color: '#a7f3d0',
               fontSize: 11.5,
+              lineHeight: 1.48,
             }}
           >
-            <strong>3사 완전체 안내 (네이버 미연결)</strong>: Naver Cloud Platform 콘솔에서{' '}
-            <strong>Maps → Directions 5</strong> 활성화 후 <code>NAVER_CLIENT_ID</code> /{' '}
-            <code>NAVER_CLIENT_SECRET</code>을 Vercel 환경 변수에 등록하면 티맵·네이버·카카오 3사 실시간 다수결이
-            활성화됩니다.
+            <strong>3사 완전체 안내 (네이버 미연결)</strong>: 구 <code>AI NAVER API</code>(2026-11-24 종료) 대신{' '}
+            <a
+              href="https://console.ncloud.com/maps/subscription"
+              target="_blank"
+              rel="noreferrer"
+              style={{ color: '#6ee7b7', textDecoration: 'underline' }}
+            >
+              신규 Maps 콘솔
+            </a>
+            에서 <strong>Directions 5 + Reverse Geocoding</strong> 활성화 및{' '}
+            <strong>월 60,000건 한도(일 2,000건 경고)</strong> 설정 후{' '}
+            <code>NAVER_CLIENT_ID</code> / <code>NAVER_CLIENT_SECRET</code>을 Vercel 환경 변수에 등록하세요.
+            (계정 이용 불가 시 결제수단·청구서 확인 또는 1544-5876 복구 요청)
           </div>
         )}
 

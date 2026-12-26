@@ -288,72 +288,208 @@ interface KakaoCoord2RegionResponse {
   }>;
 }
 
-export async function reverseGeocodeLive(
+interface NaverReverseGeocodeResponse {
+  status?: {
+    code?: number;
+    name?: string;
+    message?: string;
+  };
+  results?: Array<{
+    name?: string;
+    region?: {
+      area1?: { name?: string };
+      area2?: { name?: string };
+      area3?: { name?: string };
+      area4?: { name?: string };
+    };
+  }>;
+}
+
+export interface ReverseGeocodeLiveResult {
+  label: string | null;
+  regionType: 'H' | 'B' | null;
+  source: 'kakao' | 'naver' | null;
+  fallbackFrom?: 'kakao';
+  errors: ProviderError[];
+}
+
+async function reverseGeocodeNaver(
   point: LatLng,
   config: AppConfig,
-): Promise<{ label: string | null; regionType: 'H' | 'B' | null; errors: ProviderError[] }> {
-  if (!config.kakaoRestApiKey) {
+): Promise<{ label: string | null; regionType: 'H' | 'B' | null; error?: ProviderError }> {
+  if (!config.naverClientId || !config.naverClientSecret) {
     return {
       label: null,
       regionType: null,
-      errors: [
-        {
-          provider: 'kakao',
-          code: 'MISSING_KEY',
-          message: 'KAKAO_REST_API_KEY가 설정되지 않았습니다.',
-        },
-      ],
+      error: {
+        provider: 'naver',
+        code: 'MISSING_KEY',
+        message: 'NAVER_CLIENT_ID / NAVER_CLIENT_SECRET이 설정되지 않았습니다.',
+      },
     };
   }
 
-  const url = new URL('https://dapi.kakao.com/v2/local/geo/coord2regioncode.json');
-  url.searchParams.set('x', String(point.lng));
-  url.searchParams.set('y', String(point.lat));
+  const url = new URL('https://maps.apigw.ntruss.com/map-reversegeocode/v2/gc');
+  url.searchParams.set('coords', `${point.lng},${point.lat}`);
+  url.searchParams.set('orders', 'admcode,legalcode');
+  url.searchParams.set('output', 'json');
 
   try {
     const raw = (await fetchJsonWithTimeout(
-      'kakao',
+      'naver',
       url.toString(),
       {
         method: 'GET',
         headers: {
-          Authorization: `KakaoAK ${config.kakaoRestApiKey}`,
+          Accept: 'application/json',
+          'x-ncp-apigw-api-key-id': config.naverClientId,
+          'x-ncp-apigw-api-key': config.naverClientSecret,
         },
       },
       config.providerTimeoutMs,
-    )) as KakaoCoord2RegionResponse;
+    )) as NaverReverseGeocodeResponse;
 
-    const docs = raw.documents ?? [];
-    const chosen = docs.find((d) => d.region_type === 'H') ?? docs.find((d) => d.region_type === 'B');
-    if (!chosen) {
+    if (raw?.status && typeof raw.status.code === 'number' && raw.status.code !== 0) {
       return {
         label: null,
         regionType: null,
-        errors: [
-          {
-            provider: 'kakao',
-            code: 'NO_ROUTE',
-            message: '해당 좌표의 행정구역 정보를 찾지 못했습니다.',
-          },
-        ],
+        error: {
+          provider: 'naver',
+          code: 'NO_ROUTE',
+          message: `NAVER 역지오코딩 결과 없음 (code ${raw.status.code}): ${raw.status.message ?? ''}`.trim(),
+        },
       };
     }
 
-    const shortLabel = [chosen.region_2depth_name, chosen.region_3depth_name]
-      .filter(Boolean)
-      .join(' ')
-      .trim();
-    const label = shortLabel || chosen.address_name || null;
-    return {
-      label,
-      regionType: chosen.region_type ?? null,
-      errors: [],
-    };
+    const results = raw?.results ?? [];
+    const chosen =
+      results.find((r) => r.name === 'admcode') ??
+      results.find((r) => r.name === 'legalcode') ??
+      results[0];
+    if (!chosen?.region) {
+      return {
+        label: null,
+        regionType: null,
+        error: {
+          provider: 'naver',
+          code: 'NO_ROUTE',
+          message: '네이버에서 해당 좌표의 행정구역 정보를 찾지 못했습니다.',
+        },
+      };
+    }
+
+    const area1 = chosen.region.area1?.name?.trim() ?? '';
+    const area2 = chosen.region.area2?.name?.trim() ?? '';
+    const area3 = chosen.region.area3?.name?.trim() ?? '';
+    const area4 = chosen.region.area4?.name?.trim() ?? '';
+    const shortLabel = [area2 || area1, area3 || area4].filter(Boolean).join(' ').trim();
+    const label = shortLabel || [area1, area2, area3, area4].filter(Boolean).join(' ').trim() || null;
+
+    if (!label) {
+      return {
+        label: null,
+        regionType: null,
+        error: {
+          provider: 'naver',
+          code: 'NO_ROUTE',
+          message: '네이버 역지오코딩 주소 필드가 비어 있습니다.',
+        },
+      };
+    }
+
+    const regionType: 'H' | 'B' | null =
+      chosen.name === 'admcode' ? 'H' : chosen.name === 'legalcode' ? 'B' : null;
+    return { label, regionType };
   } catch (err) {
     return {
       label: null,
       regionType: null,
-      errors: [toProviderError('kakao', err)],
+      error: toProviderError('naver', err),
     };
   }
+}
+
+export async function reverseGeocodeLive(
+  point: LatLng,
+  config: AppConfig,
+): Promise<ReverseGeocodeLiveResult> {
+  const hasNaver = Boolean(config.naverClientId && config.naverClientSecret);
+  let kakaoError: ProviderError;
+
+  if (!config.kakaoRestApiKey) {
+    kakaoError = {
+      provider: 'kakao',
+      code: 'MISSING_KEY',
+      message: 'KAKAO_REST_API_KEY가 설정되지 않았습니다.',
+    };
+  } else {
+    const url = new URL('https://dapi.kakao.com/v2/local/geo/coord2regioncode.json');
+    url.searchParams.set('x', String(point.lng));
+    url.searchParams.set('y', String(point.lat));
+
+    try {
+      const raw = (await fetchJsonWithTimeout(
+        'kakao',
+        url.toString(),
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `KakaoAK ${config.kakaoRestApiKey}`,
+          },
+        },
+        config.providerTimeoutMs,
+      )) as KakaoCoord2RegionResponse;
+
+      const docs = raw.documents ?? [];
+      const chosen = docs.find((d) => d.region_type === 'H') ?? docs.find((d) => d.region_type === 'B');
+      const shortLabel = chosen
+        ? [chosen.region_2depth_name, chosen.region_3depth_name]
+            .filter(Boolean)
+            .join(' ')
+            .trim()
+        : '';
+      const label = shortLabel || chosen?.address_name || null;
+      if (chosen && label) {
+        return {
+          label,
+          regionType: chosen.region_type ?? null,
+          source: 'kakao',
+          errors: [],
+        };
+      }
+      kakaoError = {
+        provider: 'kakao',
+        code: 'NO_ROUTE',
+        message: '해당 좌표의 행정구역 정보를 찾지 못했습니다.',
+      };
+    } catch (err) {
+      kakaoError = toProviderError('kakao', err);
+    }
+  }
+
+  if (hasNaver) {
+    const naverRes = await reverseGeocodeNaver(point, config);
+    if (naverRes.label) {
+      return {
+        label: naverRes.label,
+        regionType: naverRes.regionType,
+        source: 'naver',
+        fallbackFrom: 'kakao',
+        errors: [],
+      };
+    }
+    return {
+      label: null,
+      regionType: null,
+      source: null,
+      errors: naverRes.error ? [kakaoError, naverRes.error] : [kakaoError],
+    };
+  }
+
+  return {
+    label: null,
+    regionType: null,
+    source: null,
+    errors: [kakaoError],
+  };
 }

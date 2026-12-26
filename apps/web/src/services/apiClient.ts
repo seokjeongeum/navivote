@@ -72,6 +72,8 @@ export async function reverseGeocode(params: {
   mode: ApiMode;
   label: string | null;
   regionType: 'H' | 'B' | null;
+  source?: 'mock' | 'kakao' | 'naver' | null;
+  fallbackFrom?: 'kakao';
   errors: ProviderError[];
 }> {
   energyProfiler.recordNetworkRequest('reverse');

@@ -20,7 +20,7 @@
 
 #### 무료 쿼터 보호 및 메모리 캐시 (`apps/api`)
 - `apps/api`는 KST(`Asia/Seoul`) 자정 기준으로 공급자별 일일 호출량을 **메모리**에 집계합니다 (디스크 파일 미생성, 서버 재시작 시 초기화).
-- 기본 임계값(환경 변수로 조정 가능): `TMAP_DAILY_LIMIT=1000`, `NAVER_DAILY_LIMIT=5000`, `KAKAO_DAILY_LIMIT=5000`, `ROUTE_CACHE_TTL_MS=20000` (~50 m 반경 20초 캐시).
+- 기본 임계값(환경 변수로 조정 가능): `TMAP_DAILY_LIMIT=1000`, `NAVER_DAILY_LIMIT=2000`(월 60,000건 무료 기준), `KAKAO_DAILY_LIMIT=5000`, `ROUTE_CACHE_TTL_MS=20000` (~50 m 반경 20초 캐시).
 - **90% / 100% 도달 시 경고 전용(`warn_90` / `warn_100`)** 배너를 Preview·HUD·`실기기 진단`·`/health`에 표시하며, 주행 안내가 중단되지 않도록 호출을 차단하지 않습니다. 정확한 과금·사용량은 각 포털 대시보드에서 교차 확인하세요.
 
 ### Kakao Mobility + Local (`KAKAO_REST_API_KEY`)
@@ -35,12 +35,24 @@
    - *참고*: `카카오 길찾기`는 정상(200)인데 `POI 검색 / 역지오코딩`만 **`HTTP 403`**이 발생하면, **Kakao Developers → 앱 → 제품 설정 → 카카오맵(Local) → 활성화 설정을 `ON`**으로 켜야 합니다.
    - 참고: iOS 카카오 핸드오프는 **키리스 `kakaomap://route?by=CAR` + `https://m.map.kakao.com/scheme/route?...` Universal Link**를 사용하므로 별도 `VITE_KAKAO_JS_KEY`는 필요 없습니다.
 
-### Naver Cloud Platform Directions 5 (`NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`)
-> 현재 NCP 계정에 **`서비스 이용이 불가능한 계정입니다`** 화면이 표시되면, 복구 전까지 **TMAP + Kakao 2사 라이브 모드**로 먼저 진행하세요 (앱과 `npm run verify:live` 모두 2사 모드를 정상 지원합니다).
+### Naver Cloud Platform 신규 Maps — Directions 5 + Reverse Geocoding (`NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`)
+> **중요 (2026년 기준)**: 구 **`AI NAVER API`** 내 지도 API는 **2026년 11월 24일 종료**되었습니다. 반드시 신규 **`Maps`** 상품([console.ncloud.com/maps/subscription](https://console.ncloud.com/maps/subscription))에서 신청하세요.
 
-1. 복구 방법: NCP 콘솔의 **`[My Account > 과금 정보 및 비용 관리 > 결제 정보 관리]`**에서 결제수단을 등록하거나 **`[청구서]`**에서 미납 요금을 납부
-2. 복구 후 **Services → Application Services → Maps** → **Application 등록** 시 **Directions 5** API 체크 (현재 엔드포인트: `https://maps.apigw.ntruss.com/map-direction/v1/driving`)
-3. 발급된 **Client ID** → `NAVER_CLIENT_ID`, **Client Secret** → `NAVER_CLIENT_SECRET` 입력 시 코드 수정 없이 자동으로 3사 모드로 전환됩니다.
+#### 1) `'서비스 이용이 불가능한 계정입니다'` 복구 체크리스트
+- **결제수단 미등록/만료**: 콘솔 → **`My Account > 과금 정보 및 비용 관리 > 청구 및 결제 관리 > 결제수단 관리`**에서 카드 등록
+  - *시간 제한*: **23:00~09:00** 사이에는 **체크카드·계좌이체 등록 불가** (`개인 신용카드`는 24시간 등록 가능)
+- **미납 요금**: **`청구서`** 메뉴에서 미납분 확인·납부 (카드 등록 후 자동 납부가 안 되면 **포털 → 고객지원 → 문의하기** 또는 `1544-5876`으로 복구 요청)
+- **장기 미사용 탈퇴 계정**: 탈퇴 계정은 복구 불가 → 동일 전화번호/사업자번호로 재가입 (동일 ID 재가입 시 신규 크레딧 제한)
+- **대표 계정 확인**: 동일 전화번호(개인)/사업자번호(법인) 계정이 여러 개면 **대표 계정 1개에만 무료 이용량** 제공
+
+#### 2) 신규 `Maps` Application 등록 및 `$0` 한도 고정
+1. [NCP Maps 이용 신청](https://console.ncloud.com/maps/subscription)에서 **Maps** 이용 신청
+2. **`Menu > All Services > Application Services > Maps > Application`** → **Application 등록** (`NaviVote`)
+3. 선택 API:
+   - **`Directions 5`** (필수, 월 **60,000건** 무료 · 초과 시 건당 5원, 엔드포인트 `https://maps.apigw.ntruss.com/map-direction/v1/driving`)
+   - **`Reverse Geocoding`** (권장, 월 **3,000,000건** 무료 · 카카오 장애 시 자동 폴백, 엔드포인트 `https://maps.apigw.ntruss.com/map-reversegeocode/v2/gc`)
+4. **`한도 및 알림 설정`**에서 `Directions 5` 월 한도 **`60,000건`** (또는 일 `2,000건`), `한도 초과 사용` **OFF**, 임계치 알림 `80%`/`90%` 설정 (`Reverse Geocoding`도 `3,000,000건` 이하 설정)
+5. 발급된 **Client ID** → `NAVER_CLIENT_ID`, **Client Secret** → `NAVER_CLIENT_SECRET`을 Vercel Production 환경 변수에 등록 후 재배포하면 **3사 실시간 다수결 + 역지오코딩 자동 폴백**이 즉시 활성화됩니다.
 
 ---
 

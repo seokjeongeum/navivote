@@ -273,10 +273,26 @@ export function SettingsScreen({
           >
             <div style={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 5, color: '#bbf7d0' }}>
               <KeyRound size={13} color="#22c55e" />
-              네이버 Directions 5 연결 점검 (3사 완전체 전환)
+              네이버 신규 Maps 연결 점검 (3사 완전체 · 역지오코딩 폴백)
             </div>
-            <div style={{ lineHeight: 1.45 }}>
-              현재 2사 모드로 동작 중입니다. Naver Cloud Platform → <strong>Maps → Application → Directions 5</strong> 활성화 후 서버 환경변수에 <code>NAVER_CLIENT_ID</code>와 <code>NAVER_CLIENT_SECRET</code>을 등록하고 재배포하면 즉시 3사 다수결이 활성화됩니다.
+            <div style={{ lineHeight: 1.48 }}>
+              현재 2사 모드로 동작 중입니다. 구 <code>AI NAVER API</code>(2026-11-24 종료) 대신{' '}
+              <a
+                href="https://console.ncloud.com/maps/subscription"
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: '#86efac', textDecoration: 'underline' }}
+              >
+                신규 Maps 콘솔
+              </a>
+              에서 Application을 등록해 <strong>Directions 5</strong>(월 6만·일 2,000건 무료) +{' '}
+              <strong>Reverse Geocoding</strong>(월 300만 건 무료 폴백)을 체크하고 한도를{' '}
+              <strong>60,000건</strong>으로 설정한 뒤 <code>NAVER_CLIENT_ID</code>와{' '}
+              <code>NAVER_CLIENT_SECRET</code>을 Vercel에 등록·재배포하세요.
+            </div>
+            <div className="muted" style={{ fontSize: 11, lineHeight: 1.42 }}>
+              계정 이용 불가 시: 콘솔 <code>결제수단 관리</code>(개인 신용카드 24시간, 체크/계좌 23~09시 제한) ·{' '}
+              <code>청구서</code> 미납 확인 후 <code>고객지원</code>(1544-5876) 복구 요청 (장기 미사용 탈퇴 계정은 재가입).
             </div>
           </div>
         )}

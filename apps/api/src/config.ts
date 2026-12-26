@@ -48,7 +48,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     dataGoKrApiKey: env.DATA_GO_KR_API_KEY?.trim() ?? '',
     opinetApiKey: env.OPINET_API_KEY?.trim() ?? '',
     tmapDailyLimit: parsePositiveInt(env.TMAP_DAILY_LIMIT, 1_000),
-    naverDailyLimit: parsePositiveInt(env.NAVER_DAILY_LIMIT, 5_000),
+    naverDailyLimit: parsePositiveInt(env.NAVER_DAILY_LIMIT, 2_000),
     kakaoDailyLimit: parsePositiveInt(env.KAKAO_DAILY_LIMIT, 5_000),
     routeCacheTtlMs: parsePositiveInt(env.ROUTE_CACHE_TTL_MS, 20_000, true),
     rateLimitEnabled,

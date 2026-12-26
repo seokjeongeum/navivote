@@ -16,7 +16,7 @@ const TEST_CONFIG: AppConfig = {
   dataGoKrApiKey: '',
   opinetApiKey: '',
   tmapDailyLimit: 1000,
-  naverDailyLimit: 5000,
+  naverDailyLimit: 2000,
   kakaoDailyLimit: 5000,
   routeCacheTtlMs: 20_000,
   rateLimitEnabled: false,

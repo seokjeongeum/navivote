@@ -17,7 +17,7 @@ const VALID_PING_PROVIDERS = new Set<PingProvider>(['tmap', 'naver', 'kakao', 'o
 
 function getActivationHintKo(provider: PingProvider, code: string): string | null {
   if (provider === 'naver' && (code === 'MISSING_KEY' || code === 'HTTP_ERROR')) {
-    return 'Naver Cloud Platform → Maps → Directions 5 신청 및 NAVER_CLIENT_ID / NAVER_CLIENT_SECRET Vercel 환경 변수를 확인하세요.';
+    return 'console.ncloud.com/maps/subscription (구 AI NAVER API 종료) → Maps Application에서 Directions 5 + Reverse Geocoding 체크 → 월 한도 60,000건 설정 후 NAVER_CLIENT_ID / NAVER_CLIENT_SECRET을 Vercel에 등록하세요.';
   }
   if (provider === 'tmap' && (code === 'MISSING_KEY' || code === 'HTTP_ERROR')) {
     return 'openapi.sk.com 대시보드 → TMAP 무료사용(자동차 경로안내) 가입 및 TMAP_APP_KEY를 확인하세요.';

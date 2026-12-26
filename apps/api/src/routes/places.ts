@@ -83,6 +83,7 @@ export function registerPlacesRoute(app: FastifyInstance, config: AppConfig): vo
         mode: 'mock',
         label: mock.label,
         regionType: mock.regionType,
+        source: 'mock',
         errors: [],
       };
     }
@@ -92,6 +93,8 @@ export function registerPlacesRoute(app: FastifyInstance, config: AppConfig): vo
       mode: 'live',
       label: live.label,
       regionType: live.regionType,
+      source: live.source,
+      ...(live.fallbackFrom ? { fallbackFrom: live.fallbackFrom } : {}),
       errors: live.errors,
     };
   });
