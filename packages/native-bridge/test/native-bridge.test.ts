@@ -168,9 +168,9 @@ test('buildLiveActivityState formats primary, secondary, maneuverCode, laneSumma
   assert.equal(state.arrivalClockKo, '오전 11:33');
   assert.equal(state.remainingDistanceText, '7.3km');
   assert.equal(state.remainingMinutesText, '28분');
-  assert.equal(state.tmapSummary, '좌회전 231m');
-  assert.equal(state.naverSummary, '직진 240m');
-  assert.equal(state.kakaoSummary, '좌회전 235m');
+  assert.equal(state.tmapSummary, '좌회전 28분');
+  assert.equal(state.naverSummary, '직진 +1분');
+  assert.equal(state.kakaoSummary, '좌회전 동일');
 });
 
 test('parseLaneObservationJson validates structured Android/iOS payloads safely', () => {

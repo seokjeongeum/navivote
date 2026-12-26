@@ -588,7 +588,8 @@ export function voteNextTurn(input: VoteInput): NextTurnVote {
       soloRoute.cumulativeDistancesM,
       soloStart + anchorDistAheadM,
     ).point;
-    const secondaryTurn = findSecondaryTurn(soloRoute, soloStart, anchorDistAheadM);
+    const primaryAnchorForSecondaryM = Math.max(anchorDistAheadM, solo.distanceToTurnM);
+    const secondaryTurn = findSecondaryTurn(soloRoute, soloStart, primaryAnchorForSecondaryM);
     return {
       status: 'SINGLE_PROVIDER',
       tieBreakReason: 'SINGLE_AVAILABLE',
@@ -719,7 +720,8 @@ export function voteNextTurn(input: VoteInput): NextTurnVote {
     winningRoute.cumulativeDistancesM,
     winStart + anchorDistAheadM,
   ).point;
-  const secondaryTurn = findSecondaryTurn(winningRoute, winStart, anchorDistAheadM);
+  const primaryAnchorForSecondaryM = Math.max(anchorDistAheadM, winnerOption.distanceToTurnM);
+  const secondaryTurn = findSecondaryTurn(winningRoute, winStart, primaryAnchorForSecondaryM);
 
   const agreeingProviders = [...chosenCluster.providers];
   const agreeingSet = new Set(agreeingProviders);

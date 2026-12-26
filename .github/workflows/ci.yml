@@ -277,6 +277,8 @@ jobs:
           test "$EXT_POINT" = "com.apple.widgetkit-extension"
           echo "$BG_MODES" | grep -q "location"
           echo "$BG_MODES" | grep -q "audio"
+          URL_SCHEMES="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes' "$APP_BUNDLE/Info.plist")"
+          echo "$URL_SCHEMES" | grep -q "navivote"
 
           # Ensure no paid-only entitlements (aps-environment / application-groups) break free Apple ID sideloading
           if find "$APP_BUNDLE" -name "*.entitlements" | grep -q .; then
@@ -318,6 +320,7 @@ jobs:
           SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
           swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios16.2-simulator \
             packages/native-bridge/ios/Sources/NaviVoteActivityShared/NaviVoteActivityAttributes.swift \
+            packages/native-bridge/ios/Sources/NaviVoteActivityShared/NaviVoteLiveActivityIntents.swift \
             packages/native-bridge/ios/Extensions/NaviVoteLiveActivityWidget.swift
           swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios16.2-simulator \
             packages/native-bridge/ios/Extensions/SampleHandler.swift

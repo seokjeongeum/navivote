@@ -69,6 +69,75 @@ const TRAFFIC_COLOR_MAP: Record<string, string> = {
   BLOCKED: '#991b1b',
 };
 
+function applyNightContrastOverrides(map: maplibregl.Map): number {
+  const styleLayers = map.getStyle()?.layers ?? [];
+  let mutated = 0;
+  for (const layer of styleLayers) {
+    const id = layer.id.toLowerCase();
+    const sourceLayer = (
+      (layer as { 'source-layer'?: string })['source-layer'] ?? ''
+    ).toLowerCase();
+
+    try {
+      if (layer.type === 'background') {
+        map.setPaintProperty(layer.id, 'background-color', '#131d2e');
+        mutated += 1;
+      } else if (layer.type === 'fill') {
+        if (sourceLayer === 'water' || /water/.test(id)) {
+          map.setPaintProperty(layer.id, 'fill-color', '#0f2a47');
+          mutated += 1;
+        } else if (sourceLayer === 'park' || /park|forest|wood|grass/.test(id)) {
+          map.setPaintProperty(layer.id, 'fill-color', '#162b26');
+          mutated += 1;
+        } else if (sourceLayer === 'landuse' || sourceLayer === 'landcover') {
+          map.setPaintProperty(layer.id, 'fill-color', '#182336');
+          mutated += 1;
+        } else if (sourceLayer === 'building' && !/3d/.test(id)) {
+          map.setPaintProperty(layer.id, 'fill-color', '#223047');
+          map.setPaintProperty(layer.id, 'fill-opacity', 0.72);
+          mutated += 2;
+        }
+      } else if (
+        layer.type === 'line' &&
+        sourceLayer === 'transportation' &&
+        !/rail|aeroway|ferry/.test(id)
+      ) {
+        if (/casing/.test(id)) {
+          map.setPaintProperty(layer.id, 'line-color', '#0c1424');
+          mutated += 1;
+        } else if (/motorway|trunk/.test(id)) {
+          map.setPaintProperty(layer.id, 'line-color', '#64748b');
+          map.setPaintProperty(layer.id, 'line-opacity', 0.96);
+          mutated += 2;
+        } else if (/primary|secondary/.test(id)) {
+          map.setPaintProperty(layer.id, 'line-color', '#4d6382');
+          map.setPaintProperty(layer.id, 'line-opacity', 0.94);
+          mutated += 2;
+        } else if (/tertiary|minor|street|service|residential|road|highway/.test(id)) {
+          map.setPaintProperty(layer.id, 'line-color', '#384a63');
+          map.setPaintProperty(layer.id, 'line-opacity', 0.92);
+          mutated += 2;
+        }
+      } else if (
+        layer.type === 'symbol' &&
+        !/(shield|motorway|housenumber|routes-winner-arrows|turn-arrow)/i.test(layer.id)
+      ) {
+        map.setPaintProperty(
+          layer.id,
+          'text-color',
+          sourceLayer === 'place' ? '#f1f5f9' : '#cbd5e1',
+        );
+        map.setPaintProperty(layer.id, 'text-halo-color', '#0b1222');
+        map.setPaintProperty(layer.id, 'text-halo-width', 1.5);
+        mutated += 3;
+      }
+    } catch {
+      // Ignore layers whose paint properties don't accept the override
+    }
+  }
+  return mutated;
+}
+
 function createRasterStyle(theme: 'day' | 'night'): maplibregl.StyleSpecification {
   return {
     version: 8,
@@ -752,13 +821,24 @@ export function MapCanvas(props: MapCanvasProps) {
             mutated += 1;
           }
         }
+        if (activeTheme === 'night') {
+          mutated += applyNightContrastOverrides(map);
+        }
         if (map.getLayer('building-3d')) {
           map.setPaintProperty(
             'building-3d',
             'fill-extrusion-opacity',
-            activeTheme === 'day' ? 0.34 : 0.42,
+            activeTheme === 'day' ? 0.26 : 0.22,
           );
-          map.setLayerZoomRange('building-3d', 15, 24);
+          if (activeTheme === 'night') {
+            map.setPaintProperty('building-3d', 'fill-extrusion-height', [
+              'min',
+              ['coalesce', ['get', 'render_height'], 10],
+              24,
+            ]);
+            mutated += 1;
+          }
+          map.setLayerZoomRange('building-3d', 16.2, 24);
           mutated += 2;
         }
         if (mutated > 0) {
@@ -785,22 +865,22 @@ export function MapCanvas(props: MapCanvasProps) {
             type: 'fill-extrusion',
             source: 'openmaptiles',
             'source-layer': 'building',
-            minzoom: 15,
+            minzoom: 16.2,
             paint: {
               'fill-extrusion-color': [
                 'interpolate',
                 ['linear'],
                 ['coalesce', ['get', 'render_height'], 12],
                 0,
-                '#1e293b',
-                40,
-                '#334155',
-                120,
-                '#475569',
+                '#2a3a52',
+                16,
+                '#3b4f6e',
+                24,
+                '#4b6385',
               ],
-              'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 14],
+              'fill-extrusion-height': ['min', ['coalesce', ['get', 'render_height'], 10], 24],
               'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-              'fill-extrusion-opacity': 0.42,
+              'fill-extrusion-opacity': 0.22,
             },
           },
           firstSymbolId,
@@ -1082,6 +1162,12 @@ export function MapCanvas(props: MapCanvasProps) {
       loadedAny = true;
       setMapReady(true);
       setupStyleLayersOnce(map, renderMode);
+      if (fullBleed) {
+        map
+          .getContainer()
+          .querySelector('.maplibregl-ctrl-attrib')
+          ?.classList.remove('maplibregl-compact-show');
+      }
       reportCanvasSize();
       setStyleEpoch((n) => n + 1);
     });

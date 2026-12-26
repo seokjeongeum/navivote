@@ -1,3 +1,4 @@
+import { App as CapApp } from '@capacitor/app';
 import type {
   LatLng,
   PlaceCandidate,
@@ -11,7 +12,11 @@ import { PreviewScreen } from './screens/PreviewScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { fetchHealth, requestConsensus } from './services/apiClient';
 import { parseLaunchUrl, readInitialAutoLaunch, type AutoLaunchTarget } from './services/autoLaunch';
-import { isNativeRuntime, subscribeNativeLaneObservations } from './services/platform';
+import {
+  isNativeRuntime,
+  subscribeNativeLaneObservations,
+  subscribeNativeLiveActivityActions,
+} from './services/platform';
 import {
   appendDriveHistory,
   appendVoteLog,
@@ -233,44 +238,44 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingAutoLaunch, health, favorites]);
 
-  // Listen for native Live Activity Link deep links (navivote://drive?action=revote|end)
+  // Listen for native Live Activity Link deep links (navivote://drive?action=revote|end) & iOS 17 LiveActivityIntent
   useEffect(() => {
     if (!isNativeRuntime()) return;
-    const cap = (window as unknown as {
-      Capacitor?: {
-        Plugins?: {
-          App?: {
-            addListener?: (
-              name: string,
-              cb: (ev: { url?: string }) => void,
-            ) => Promise<{ remove: () => Promise<void> }>;
-          };
-        };
-      };
-    }).Capacitor;
-    const appPlugin = cap?.Plugins?.App;
-    if (!appPlugin?.addListener) return;
     let disposed = false;
-    let removeFn: (() => Promise<void>) | null = null;
-    void appPlugin
-      .addListener('appUrlOpen', (ev) => {
-        if (disposed || !ev?.url) return;
-        const parsed = parseLaunchUrl(ev.url);
-        if (parsed.action === 'revote' || parsed.action === 'end') {
-          setDeepLinkActionNonce({ action: parsed.action, nonce: Date.now() });
-        }
-      })
+    let removeUrlFn: (() => Promise<void>) | null = null;
+
+    const handleUrl = (rawUrl: string | undefined) => {
+      if (disposed || !rawUrl) return;
+      const parsed = parseLaunchUrl(rawUrl);
+      if (parsed.action === 'revote' || parsed.action === 'end') {
+        setDeepLinkActionNonce({ action: parsed.action, nonce: Date.now() });
+      }
+    };
+
+    void CapApp.getLaunchUrl()
+      .then((res) => handleUrl(res?.url))
+      .catch(() => {});
+
+    void CapApp.addListener('appUrlOpen', (ev) => handleUrl(ev?.url))
       .then((handle) => {
         if (disposed) {
           void handle.remove().catch(() => {});
         } else {
-          removeFn = () => handle.remove();
+          removeUrlFn = () => handle.remove();
         }
       })
       .catch(() => {});
+
+    const unsubIntent = subscribeNativeLiveActivityActions((action) => {
+      if (!disposed && action === 'end') {
+        setDeepLinkActionNonce({ action: 'end', nonce: Date.now() });
+      }
+    });
+
     return () => {
       disposed = true;
-      if (removeFn) void removeFn().catch(() => {});
+      unsubIntent();
+      if (removeUrlFn) void removeUrlFn().catch(() => {});
     };
   }, []);
 

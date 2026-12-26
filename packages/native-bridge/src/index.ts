@@ -32,6 +32,10 @@ export interface LiveActivityStatePayload {
   trafficBar: string;
 }
 
+export interface LiveActivityActionEvent {
+  action: 'end';
+}
+
 export interface NaviVoteLiveActivityPlugin {
   isSupported(): Promise<{ supported: boolean; platform: string }>;
   startActivity(options: {
@@ -42,6 +46,11 @@ export interface NaviVoteLiveActivityPlugin {
     state: LiveActivityStatePayload;
   }): Promise<{ updated: boolean }>;
   endActivity(): Promise<{ ended: boolean }>;
+  consumePendingAction(): Promise<{ action: 'end' | null }>;
+  addListener(
+    eventName: 'liveActivityAction',
+    listenerFunc: (event: LiveActivityActionEvent) => void,
+  ): Promise<PluginListenerHandle>;
 }
 
 export interface LaneObservationEvent {
@@ -151,6 +160,16 @@ class NaviVoteLiveActivityWeb implements NaviVoteLiveActivityPlugin {
 
   async endActivity(): Promise<{ ended: boolean }> {
     return { ended: false };
+  }
+
+  async consumePendingAction(): Promise<{ action: 'end' | null }> {
+    return { action: null };
+  }
+
+  async addListener(): Promise<PluginListenerHandle> {
+    return {
+      remove: async () => {},
+    };
   }
 }
 
@@ -459,6 +478,14 @@ export function encodeTrafficBar(route?: NormalizedRoute, maxSegments = 14): str
   return compact.map((c) => `${c.code}:${c.pct}`).join('|');
 }
 
+function formatEtaDeltaCompact(deltaSec: number | undefined, isWinner: boolean): string {
+  if (isWinner) return '기준';
+  if (deltaSec === undefined || Math.abs(deltaSec) < 30) return '동일';
+  const mins = Math.round(Math.abs(deltaSec) / 60);
+  const label = mins === 0 ? `${Math.abs(Math.round(deltaSec))}초` : `${mins}분`;
+  return deltaSec < 0 ? `${label} 빠름` : `+${label}`;
+}
+
 export function buildLiveActivityState(params: {
   vote: NextTurnVote;
   routes: NormalizedRoute[];
@@ -486,7 +513,13 @@ export function buildLiveActivityState(params: {
 
   const summarize = (provider: ProviderId): string => {
     const pv = vote.providerVotes.find((v) => v.provider === provider);
-    if (pv) return `${maneuverToKo(pv.maneuver)} ${formatDistCompact(pv.distanceToTurnM)}`;
+    if (pv) {
+      const isWinner = vote.winningProvider === provider;
+      const etaLabel = isWinner
+        ? formatMinCompact(pv.remainingDurationSec)
+        : formatEtaDeltaCompact(pv.etaDeltaFromWinnerSec, false);
+      return `${maneuverToKo(pv.maneuver)} ${etaLabel}`;
+    }
     const route = routes.find((r) => r.provider === provider);
     if (route) return formatMinCompact(route.summary.totalDurationSec);
     return '미연결';

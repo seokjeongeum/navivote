@@ -52,6 +52,7 @@ export class NavigationTracker {
   private lastFetchAtMs = 0;
   private lastGpsAtMs = 0;
   private lastAccuracyM: number | undefined;
+  private lastSpeedKmh: number | undefined;
   private lastVote: NextTurnVote | null = null;
   private lastSnappedSeg: Partial<Record<ProviderId, number>> = {};
   private offRouteStreak = 0;
@@ -120,8 +121,14 @@ export class NavigationTracker {
     const staleMs = this.lastGpsAtMs > 0 ? Math.max(0, nowMs - this.lastGpsAtMs) : 0;
     const isWeakAcc =
       typeof this.lastAccuracyM === 'number' && this.lastAccuracyM > WEAK_GPS_ACCURACY_M;
+    const isStationaryWithGoodAcc =
+      typeof this.lastSpeedKmh === 'number' &&
+      this.lastSpeedKmh < OFF_ROUTE_MIN_SPEED_KMH &&
+      typeof this.lastAccuracyM === 'number' &&
+      this.lastAccuracyM <= 50;
+    const isStale = !isStationaryWithGoodAcc && staleMs >= STALE_GPS_TUNNEL_MS;
     return {
-      isTunnelOrWeak: staleMs >= STALE_GPS_TUNNEL_MS || isWeakAcc,
+      isTunnelOrWeak: isStale || isWeakAcc,
       staleMs,
       accuracyM: this.lastAccuracyM,
     };
@@ -131,9 +138,12 @@ export class NavigationTracker {
    * Lightweight GPS heartbeat for stationary jitter ticks: keeps stale-GPS timer fresh
    * without running polyline snapping, turn voting, or route re-queries.
    */
-  public heartbeatGps(nowMs: number, accuracyM?: number): GpsHealthStatus {
+  public heartbeatGps(nowMs: number, accuracyM?: number, speedKmh?: number): GpsHealthStatus {
     this.lastGpsAtMs = nowMs;
     this.lastAccuracyM = accuracyM;
+    if (typeof speedKmh === 'number' && Number.isFinite(speedKmh)) {
+      this.lastSpeedKmh = speedKmh;
+    }
     this.offRouteStreak = 0;
     const isWeakAcc = typeof accuracyM === 'number' && accuracyM > WEAK_GPS_ACCURACY_M;
     return {
@@ -157,6 +167,9 @@ export class NavigationTracker {
   ): TrackerTickResult {
     this.lastGpsAtMs = nowMs;
     this.lastAccuracyM = accuracyM;
+    if (typeof speedKmh === 'number' && Number.isFinite(speedKmh)) {
+      this.lastSpeedKmh = speedKmh;
+    }
     const isWeakAccuracy = typeof accuracyM === 'number' && accuracyM > WEAK_GPS_ACCURACY_M;
     const isStationary =
       typeof speedKmh === 'number' && Number.isFinite(speedKmh) && speedKmh < OFF_ROUTE_MIN_SPEED_KMH;

@@ -325,6 +325,7 @@ export function shouldSendLiveActivityUpdate(
     prev.maneuverCode !== next.maneuverCode ||
     prev.primaryRoadName !== next.primaryRoadName ||
     prev.remainingMinutesText !== next.remainingMinutesText ||
+    prev.arrivalClockKo !== next.arrivalClockKo ||
     prev.highwayHint !== next.highwayHint ||
     (prev.trafficBar === '' && next.trafficBar !== '')
   ) {
@@ -398,6 +399,41 @@ export async function endNativeLiveActivity(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function consumePendingNativeLiveActivityAction(): Promise<'end' | null> {
+  if (!isNativeRuntime()) return null;
+  try {
+    const res = await NaviVoteLiveActivity.consumePendingAction();
+    return res.action ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeNativeLiveActivityActions(
+  cb: (action: 'end') => void,
+): () => void {
+  if (!isNativeRuntime()) return () => {};
+  let disposed = false;
+  let removeFn: (() => Promise<void>) | null = null;
+  void NaviVoteLiveActivity.addListener('liveActivityAction', (ev) => {
+    if (!disposed && ev?.action === 'end') {
+      cb('end');
+    }
+  })
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove().catch(() => {});
+      } else {
+        removeFn = () => handle.remove();
+      }
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    if (removeFn) void removeFn().catch(() => {});
+  };
 }
 
 export async function getDevicePowerSnapshot(): Promise<DevicePowerSnapshot> {

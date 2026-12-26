@@ -1048,6 +1048,131 @@ describe('Phase 11 parity helpers: traffic segments, dynamic zoom, and safety al
     const moving = tracker.onGpsTick(offsetPoint(ORIGIN, 30, 0), 190_000, 10, 28);
     assert.equal(moving.trigger, 'PERIODIC_REFRESH');
   });
+
+  it('suppresses stale-GPS weak warning while parked with good accuracy (<=50m) but keeps tunnel warning when moving or inaccurate', () => {
+    const tracker = new NavigationTracker();
+    const routes = [
+      buildStraightThenTurnRoute('tmap', 'LEFT', 300),
+      buildStraightThenTurnRoute('naver', 'LEFT', 300),
+      buildStraightThenTurnRoute('kakao', 'LEFT', 300),
+    ];
+    tracker.setRoutes(routes, [], 1_000);
+
+    // Parked with ±7m accuracy: even after 15s silence from CoreLocation, not weak/tunnel
+    tracker.onGpsTick(ORIGIN, 2_000, 7, 0);
+    assert.equal(tracker.getGpsHealth(17_000).isTunnelOrWeak, false);
+
+    // Parked with genuinely poor accuracy (>120m): still flagged weak
+    tracker.onGpsTick(ORIGIN, 18_000, 180, 0);
+    assert.equal(tracker.getGpsHealth(19_000).isTunnelOrWeak, true);
+
+    // Moving at 40 km/h with ±7m accuracy: 7s silence still flags tunnel/stale GPS
+    tracker.onGpsTick(offsetPoint(ORIGIN, 20, 0), 20_000, 7, 40);
+    assert.equal(tracker.getGpsHealth(27_000).isTunnelOrWeak, true);
+  });
+
+  it('does not echo winner primary turn as secondaryTurn when winner turns farther than anchorDistAheadM', () => {
+    const t0 = ORIGIN;
+    const t1 = offsetPoint(ORIGIN, 52, 0);
+    const t2 = offsetPoint(ORIGIN, 52, -220);
+    const tPoly = [t0, t1, t2];
+    const tCum = computeCumulativeDistances(tPoly);
+    const tmap: NormalizedRoute = {
+      provider: 'tmap',
+      preference: 'RECOMMENDED',
+      fetchedAt: 1000,
+      summary: { totalDistanceM: tCum[tCum.length - 1], totalDurationSec: 2040, tollFareKrw: 0 },
+      polyline: tPoly,
+      cumulativeDistancesM: tCum,
+      steps: [
+        {
+          index: 0,
+          point: t1,
+          cumulativeDistanceM: tCum[1],
+          stepDistanceM: tCum[1],
+          stepDurationSec: 10,
+          maneuver: 'LEFT',
+          rawTypeCode: 0,
+          roadName: '단지도로',
+          instruction: '좌회전',
+        },
+      ],
+    };
+
+    const nPoly = [ORIGIN, offsetPoint(ORIGIN, 52, 0), offsetPoint(ORIGIN, 320, 0)];
+    const nCum = computeCumulativeDistances(nPoly);
+    const naver: NormalizedRoute = {
+      provider: 'naver',
+      preference: 'RECOMMENDED',
+      fetchedAt: 1000,
+      summary: { totalDistanceM: nCum[nCum.length - 1], totalDurationSec: 1920, tollFareKrw: 0 },
+      polyline: nPoly,
+      cumulativeDistancesM: nCum,
+      steps: [
+        {
+          index: 0,
+          point: nPoly[1],
+          cumulativeDistanceM: nCum[1],
+          stepDistanceM: nCum[1],
+          stepDurationSec: 10,
+          maneuver: 'STRAIGHT',
+          rawTypeCode: 0,
+          roadName: '동탄신리천로',
+          instruction: '직진',
+        },
+      ],
+    };
+
+    const p0 = ORIGIN;
+    const p1 = offsetPoint(ORIGIN, 111, 0);
+    const p2 = offsetPoint(ORIGIN, 111, -220);
+    const p3 = offsetPoint(ORIGIN, 320, -220);
+    const kakaoPoly = [p0, p1, p2, p3];
+    const kakaoCum = computeCumulativeDistances(kakaoPoly);
+    const kakao: NormalizedRoute = {
+      provider: 'kakao',
+      preference: 'RECOMMENDED',
+      fetchedAt: 1000,
+      summary: { totalDistanceM: kakaoCum[kakaoCum.length - 1], totalDurationSec: 1860, tollFareKrw: 0 },
+      polyline: kakaoPoly,
+      cumulativeDistancesM: kakaoCum,
+      steps: [
+        {
+          index: 0,
+          point: p1,
+          cumulativeDistanceM: kakaoCum[1],
+          stepDistanceM: kakaoCum[1],
+          stepDurationSec: 15,
+          maneuver: 'LEFT',
+          rawTypeCode: 0,
+          roadName: '동탄신리천로',
+          instruction: '좌회전',
+        },
+        {
+          index: 1,
+          point: p2,
+          cumulativeDistanceM: kakaoCum[2],
+          stepDistanceM: kakaoCum[2] - kakaoCum[1],
+          stepDurationSec: 30,
+          maneuver: 'RIGHT',
+          rawTypeCode: 0,
+          roadName: '동탄대로',
+          instruction: '우회전',
+        },
+      ],
+    };
+
+    const vote = voteNextTurn({
+      routes: [tmap, naver, kakao],
+      tieBreakerPolicy: 'FASTEST_ETA',
+    });
+    assert.equal(vote.winningProvider, 'kakao');
+    assert.ok(vote.distanceToTurnM >= 105);
+    assert.ok(vote.secondaryTurn);
+    assert.equal(vote.secondaryTurn.maneuver, 'RIGHT');
+    assert.equal(vote.secondaryTurn.roadName, '동탄대로');
+    assert.ok(vote.secondaryTurn.totalDistanceAheadM > vote.distanceToTurnM + 35);
+  });
 });
 
 describe('Phase 16 highway facilities extractor (IC / JC / TOLLGATE / REST_AREA)', () => {

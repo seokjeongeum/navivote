@@ -68,6 +68,7 @@ import {
   PROVIDER_COLOR,
 } from '../services/format';
 import {
+  consumePendingNativeLiveActivityAction,
   endNativeLiveActivity,
   startNativeLiveActivity,
   updateNativeLiveActivity,
@@ -807,7 +808,7 @@ export function DriveHudScreen({
           Math.abs(signedAngleDiffDeg(lastAccepted.heading, heading)) < 8 &&
           now - lastAccepted.atMs < 5_000
         ) {
-          const health = trackerRef.current.heartbeatGps(now, fix.accuracy);
+          const health = trackerRef.current.heartbeatGps(now, fix.accuracy, kmh);
           setGpsTunnelOrWeak((prev) =>
             prev === health.isTunnelOrWeak ? prev : health.isTunnelOrWeak,
           );
@@ -949,6 +950,7 @@ export function DriveHudScreen({
       ? `${highwayState.facilities[0].name} ${formatDistanceKo(highwayState.facilities[0].distanceAheadM)}`
       : '';
 
+  const arrivalClockMinute = Math.floor(nowMs / 60_000);
   useEffect(() => {
     if (!liveActivityStartedRef.current) return;
     void updateNativeLiveActivity({
@@ -959,7 +961,7 @@ export function DriveHudScreen({
       progressRatio,
       highwayHint: topHighwayHint,
     });
-  }, [effectiveVote, progressRatio, routes, topHighwayHint]);
+  }, [arrivalClockMinute, effectiveVote, progressRatio, routes, topHighwayHint]);
 
   const handleToggleTtsWithUnlock = () => {
     unlockSoundEffects();
@@ -1082,6 +1084,24 @@ export function DriveHudScreen({
       handleExitDrive();
     }
   }, [deepLinkAction, handleExitDrive, reQueryConsensus]);
+
+  // Consume pending iOS 17 LiveActivityIntent end action when app resumes from Lock Screen
+  useEffect(() => {
+    let active = true;
+    const onVisibility = () => {
+      if (document.hidden || !liveActivityStartedRef.current) return;
+      void consumePendingNativeLiveActivityAction().then((action) => {
+        if (active && action === 'end') {
+          handleExitDrive();
+        }
+      });
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [handleExitDrive]);
 
   const handleToggleVoiceCommand = () => {
     if (listeningCmd) {
@@ -1445,9 +1465,11 @@ export function DriveHudScreen({
 
         {isWeakGpsOnly && (
           <div className="hud-weak-gps-pill" role="status">
-            <WifiOff size={12} color="#64748b" />
+            <WifiOff size={12} color={effectiveTheme === 'day' ? '#64748b' : '#fbbf24'} />
             <span>
-              GPS 신호 약함{gpsAccuracyM !== null ? ` · ±${gpsAccuracyM}m` : ''}
+              {gpsAccuracyM !== null && gpsAccuracyM > 120
+                ? `GPS 신호 약함 · ±${gpsAccuracyM}m`
+                : 'GPS 신호 대기 중'}
             </span>
           </div>
         )}

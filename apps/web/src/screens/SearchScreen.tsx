@@ -2,6 +2,7 @@ import {
   DEFAULT_PRIORITY_ORDER,
   PROVIDER_LABEL_KO,
   rankLocalPlaces,
+  resolveAutoDayNight,
   type LatLng,
   type NormalizedRoute,
   type PlaceCandidate,
@@ -1208,6 +1209,13 @@ export function SearchScreen({
           waypoints={waypoints}
           pinDropEnabled
           onPinDrop={(pt) => setPinned(pt)}
+          theme={
+            settings.themeMode === 'day'
+              ? 'day'
+              : settings.themeMode === 'night'
+                ? 'night'
+                : resolveAutoDayNight(origin.lat, origin.lng, new Date(), false)
+          }
           height={210}
         />
         {pinned && (

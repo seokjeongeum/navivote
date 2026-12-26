@@ -72,6 +72,12 @@ function patchIosInfoPlist() {
     );
   }
 
+  plist = ensureXmlKeyBlock(
+    plist,
+    'CFBundleURLTypes',
+    `<array>\n\t\t<dict>\n\t\t\t<key>CFBundleTypeRole</key>\n\t\t\t<string>Editor</string>\n\t\t\t<key>CFBundleURLName</key>\n\t\t\t<string>com.navivote.app</string>\n\t\t\t<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>navivote</string>\n\t\t\t</array>\n\t\t</dict>\n\t</array>`,
+  );
+
   plist = ensureXmlKeyBlock(plist, 'NSSupportsLiveActivities', '<true/>');
   plist = ensureXmlKeyBlock(plist, 'NSSupportsLiveActivitiesFrequentUpdates', '<true/>');
   plist = ensureXmlKeyBlock(

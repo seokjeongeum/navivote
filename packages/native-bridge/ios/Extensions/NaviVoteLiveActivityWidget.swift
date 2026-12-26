@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(AppIntents)
+import AppIntents
+#endif
 #if canImport(NaviVoteActivityShared)
 import NaviVoteActivityShared
 #elseif canImport(NaviVoteWidgetDeps)
@@ -144,7 +147,20 @@ public struct NaviVoteLiveActivityWidget: Widget {
                                     .clipShape(Capsule())
                             }
                         }
-                        if let endUrl = URL(string: "navivote://drive?action=end") {
+                        if #available(iOS 17.0, *) {
+                            #if canImport(AppIntents)
+                            Button(intent: EndNavigationLiveActivityIntent()) {
+                                Label("종료", systemImage: "xmark.circle.fill")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(Color.red.opacity(0.38))
+                                    .foregroundColor(.white)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            #endif
+                        } else if let endUrl = URL(string: "navivote://drive?action=end") {
                             Link(destination: endUrl) {
                                 Label("종료", systemImage: "xmark.circle.fill")
                                     .font(.caption2.bold())

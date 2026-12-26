@@ -13,12 +13,34 @@ public class NaviVoteLiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "isSupported", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "startActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateActivity", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "endActivity", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "endActivity", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "consumePendingAction", returnType: CAPPluginReturnPromise)
     ]
 
     #if canImport(ActivityKit)
     private var currentActivityBox: Any?
     #endif
+    private var endActionObserver: NSObjectProtocol?
+
+    public override func load() {
+        super.load()
+        #if canImport(AppIntents) && canImport(ActivityKit)
+        endActionObserver = NotificationCenter.default.addObserver(
+            forName: .naviVoteEndDriveRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.currentActivityBox = nil
+            self?.notifyListeners("liveActivityAction", data: ["action": "end"])
+        }
+        #endif
+    }
+
+    deinit {
+        if let observer = endActionObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     @objc func isSupported(_ call: CAPPluginCall) {
         #if canImport(ActivityKit)
@@ -51,6 +73,9 @@ public class NaviVoteLiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
             let stateDict = call.getObject("state") ?? [:]
             let attributes = NaviVoteActivityAttributes(destinationName: destinationName)
             let contentState = Self.parseState(stateDict)
+            #if canImport(AppIntents)
+            UserDefaults.standard.removeObject(forKey: NaviVoteLiveActivityPendingAction.endKey)
+            #endif
 
             Task {
                 // End any lingering previous NaviVote Live Activities so Lock Screen never stacks duplicates
@@ -134,6 +159,18 @@ public class NaviVoteLiveActivityPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         #endif
         call.resolve(["ended": false])
+    }
+
+    @objc func consumePendingAction(_ call: CAPPluginCall) {
+        #if canImport(AppIntents) && canImport(ActivityKit)
+        let pending = UserDefaults.standard.bool(forKey: NaviVoteLiveActivityPendingAction.endKey)
+        if pending {
+            UserDefaults.standard.removeObject(forKey: NaviVoteLiveActivityPendingAction.endKey)
+            call.resolve(["action": "end"])
+            return
+        }
+        #endif
+        call.resolve(["action": NSNull()])
     }
 
     #if canImport(ActivityKit)
