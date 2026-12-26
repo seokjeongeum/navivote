@@ -36,7 +36,7 @@ export const DEFAULT_DIAG_CHECKLIST: DiagChecklist = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  mode: 'mock',
+  mode: 'live',
   preference: 'RECOMMENDED',
   tieBreakerPolicy: 'FASTEST_ETA',
   priorityOrder: [...DEFAULT_PRIORITY_ORDER],

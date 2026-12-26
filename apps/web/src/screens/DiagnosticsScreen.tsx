@@ -830,6 +830,25 @@ export function DiagnosticsScreen({
           </div>
         )}
 
+        {health &&
+          health.providers.tmap &&
+          health.providers.naver &&
+          health.providers.kakao &&
+          health.opinet && (
+            <div
+              className="alert-box"
+              style={{
+                borderColor: 'rgba(34,197,94,0.45)',
+                background: 'rgba(20,83,45,0.28)',
+                color: '#bbf7d0',
+                fontSize: 12,
+                fontWeight: 700,
+              }}
+            >
+              3사 완전체 + 오피넷 실시간 연결됨 (TMAP · 네이버 · 카카오 · 오피넷)
+            </div>
+          )}
+
         {(liveResult?.data.quota ?? health?.quota) && (() => {
           const q = (liveResult?.data.quota ?? health?.quota)!;
           return (

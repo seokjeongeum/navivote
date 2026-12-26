@@ -91,7 +91,7 @@ describe('ProviderCircuitBreaker & diagnostics routes', () => {
       });
       assert.equal(badPing.statusCode, 400);
 
-      for (const p of ['tmap', 'naver', 'kakao', 'opinet']) {
+      for (const p of ['tmap', 'naver', 'naver-reverse', 'kakao', 'opinet']) {
         const pingRes = await app.inject({
           method: 'POST',
           url: '/api/diagnostics/providers/ping',

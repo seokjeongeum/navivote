@@ -313,7 +313,7 @@ export interface ReverseGeocodeLiveResult {
   errors: ProviderError[];
 }
 
-async function reverseGeocodeNaver(
+export async function reverseGeocodeNaver(
   point: LatLng,
   config: AppConfig,
 ): Promise<{ label: string | null; regionType: 'H' | 'B' | null; error?: ProviderError }> {

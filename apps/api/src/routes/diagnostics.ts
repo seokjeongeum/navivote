@@ -6,16 +6,26 @@ import { toProviderError } from '../providers/http';
 import { fetchKakaoRoute } from '../providers/kakao';
 import { fetchNaverRoute } from '../providers/naver';
 import { fetchOpinetAvgPrices } from '../providers/opinet';
+import { reverseGeocodeNaver } from '../providers/places';
 import { fetchTmapRoute } from '../providers/tmap';
 import type { QuotaAndCacheManager } from '../quota';
 
 const PING_ORIGIN = { lat: 37.174961, lng: 127.133409 };
 const PING_DEST = { lat: 37.39476, lng: 127.11121 };
 
-type PingProvider = ProviderId | 'opinet';
-const VALID_PING_PROVIDERS = new Set<PingProvider>(['tmap', 'naver', 'kakao', 'opinet']);
+type PingProvider = ProviderId | 'opinet' | 'naver-reverse';
+const VALID_PING_PROVIDERS = new Set<PingProvider>([
+  'tmap',
+  'naver',
+  'kakao',
+  'opinet',
+  'naver-reverse',
+]);
 
 function getActivationHintKo(provider: PingProvider, code: string): string | null {
+  if (provider === 'naver-reverse' && (code === 'MISSING_KEY' || code === 'HTTP_ERROR' || code === 'NO_ROUTE')) {
+    return 'console.ncloud.com/maps/subscription → NaviVote Application → Reverse Geocoding 체크 여부를 확인하세요.';
+  }
   if (provider === 'naver' && (code === 'MISSING_KEY' || code === 'HTTP_ERROR')) {
     return 'console.ncloud.com/maps/subscription (구 AI NAVER API 종료) → Maps Application에서 Directions 5 + Reverse Geocoding 체크 → 월 한도 60,000건 설정 후 NAVER_CLIENT_ID / NAVER_CLIENT_SECRET을 Vercel에 등록하세요.';
   }
@@ -96,7 +106,7 @@ export function registerDiagnosticsRoute(
       const provider = (request.body?.provider ?? '').trim().toLowerCase() as PingProvider;
       if (!VALID_PING_PROVIDERS.has(provider)) {
         return reply.code(400).send({
-          error: '유효한 provider(tmap, naver, kakao, opinet)를 지정해 주세요.',
+          error: '유효한 provider(tmap, naver, naver-reverse, kakao, opinet)를 지정해 주세요.',
         });
       }
 
@@ -113,6 +123,23 @@ export function registerDiagnosticsRoute(
             ? `오피넷 실시간 응답 정상 (기준일 ${res.tradeDate ?? '-'})`
             : res.error?.message ?? '오피넷 호출 실패',
           hintKo: res.ok ? null : getActivationHintKo(provider, code),
+          timestamp: Date.now(),
+        };
+      }
+
+      if (provider === 'naver-reverse') {
+        const res = await reverseGeocodeNaver(PING_ORIGIN, config);
+        const ok = Boolean(res.label);
+        const code = ok ? 'OK' : res.error?.code ?? 'NO_ROUTE';
+        return {
+          ok,
+          provider,
+          latencyMs: Date.now() - start,
+          code,
+          message: ok
+            ? `${res.label}${res.regionType ? ` (${res.regionType})` : ''}`
+            : res.error?.message ?? '네이버 역지오코딩 호출 실패',
+          hintKo: ok ? null : getActivationHintKo(provider, code),
           timestamp: Date.now(),
         };
       }
