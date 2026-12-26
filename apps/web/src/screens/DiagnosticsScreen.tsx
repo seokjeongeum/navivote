@@ -834,20 +834,46 @@ export function DiagnosticsScreen({
           health.providers.tmap &&
           health.providers.naver &&
           health.providers.kakao &&
-          health.opinet && (
-            <div
-              className="alert-box"
-              style={{
-                borderColor: 'rgba(34,197,94,0.45)',
-                background: 'rgba(20,83,45,0.28)',
-                color: '#bbf7d0',
-                fontSize: 12,
-                fontWeight: 700,
-              }}
-            >
-              3사 완전체 + 오피넷 실시간 연결됨 (TMAP · 네이버 · 카카오 · 오피넷)
-            </div>
-          )}
+          health.opinet &&
+          (() => {
+            const values = Object.values(pingResults).filter(Boolean);
+            const hasFail = values.some((pr) => pr && !pr.ok);
+            const allFourOk = (['tmap', 'naver', 'kakao', 'opinet'] as Array<ProviderId | 'opinet'>).every(
+              (k) => pingResults[k]?.ok === true,
+            );
+            if (hasFail) {
+              return (
+                <div
+                  className="alert-box"
+                  style={{
+                    borderColor: 'rgba(245,158,11,0.55)',
+                    background: 'rgba(120,53,15,0.28)',
+                    color: '#fde68a',
+                    fontSize: 12,
+                    fontWeight: 700,
+                  }}
+                >
+                  일부 공급자 인증 실패 — 아래 1회 핑 결과를 확인하세요
+                </div>
+              );
+            }
+            return (
+              <div
+                className="alert-box"
+                style={{
+                  borderColor: 'rgba(34,197,94,0.45)',
+                  background: 'rgba(20,83,45,0.28)',
+                  color: '#bbf7d0',
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                {allFourOk
+                  ? '4사 모두 1회 핑 인증 성공 (TMAP · 네이버 · 카카오 · 오피넷)'
+                  : '4사 API 키 등록 완료 — 1회 핑으로 인증 상태 확인'}
+              </div>
+            );
+          })()}
 
         {(liveResult?.data.quota ?? health?.quota) && (() => {
           const q = (liveResult?.data.quota ?? health?.quota)!;

@@ -1959,17 +1959,34 @@ select {
 .compare-matrix-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  padding: 10px;
 }
 
 .compare-matrix-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 0.92fr) minmax(0, 1.08fr) minmax(0, 1.12fr);
+  align-items: center;
+  gap: 6px;
+  padding: 8px 9px;
   border-radius: 10px;
   background: #0b1222;
   border: 1px solid var(--border);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.compare-matrix-row.header {
+  padding: 2px 9px 4px;
+  background: transparent;
+  border-color: transparent;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.compare-matrix-row > span,
+.compare-matrix-row > strong {
+  min-width: 0;
 }
 
 .compare-matrix-row.winner {

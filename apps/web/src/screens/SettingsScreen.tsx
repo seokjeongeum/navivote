@@ -312,7 +312,7 @@ export function SettingsScreen({
                 fontWeight: 700,
               }}
             >
-              3사 완전체 + 오피넷 실시간 연결됨 (TMAP · 네이버 · 카카오 · 오피넷)
+              4사 API 키 등록 완료 — 실기기 진단 '1회 핑'으로 인증 상태 확인
             </div>
           )}
 
