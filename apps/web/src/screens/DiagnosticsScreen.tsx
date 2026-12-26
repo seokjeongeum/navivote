@@ -35,9 +35,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { LaneGuidanceBar } from '../components/LaneGuidanceBar';
 import {
   fetchProviderDiagnostics,
+  pingProvider,
   requestConsensus,
   resetProviderBreakers,
   type ProviderDiagnosticsResponse,
+  type ProviderPingResponse,
 } from '../services/apiClient';
 import { buildProviderDeepLinks } from '../services/deepLinks';
 import {
@@ -167,6 +169,8 @@ export function DiagnosticsScreen({
   const [releaseStatus, setReleaseStatus] = useState<ReleaseVersionStatus | null>(null);
   const [providerDiag, setProviderDiag] = useState<ProviderDiagnosticsResponse | null>(null);
   const [resettingBreakers, setResettingBreakers] = useState(false);
+  const [pingingProvider, setPingingProvider] = useState<ProviderId | 'opinet' | null>(null);
+  const [pingResults, setPingResults] = useState<Partial<Record<ProviderId | 'opinet', ProviderPingResponse>>>({});
   const [resignStatus, setResignStatus] = useState<ResignStatus>(() => getResignStatus());
 
   useEffect(() => {
@@ -197,6 +201,31 @@ export function DiagnosticsScreen({
       if (fresh) setProviderDiag(fresh);
     } finally {
       setResettingBreakers(false);
+    }
+  };
+
+  const handlePingProvider = async (target: ProviderId | 'opinet') => {
+    setPingingProvider(target);
+    try {
+      const res = await pingProvider(settings.apiBaseUrl, target);
+      setPingResults((prev) => ({ ...prev, [target]: res }));
+      const fresh = await fetchProviderDiagnostics(settings.apiBaseUrl).catch(() => null);
+      if (fresh) setProviderDiag(fresh);
+    } catch (err) {
+      setPingResults((prev) => ({
+        ...prev,
+        [target]: {
+          ok: false,
+          provider: target,
+          latencyMs: 0,
+          code: 'NETWORK_ERROR',
+          message: err instanceof Error ? err.message : '요청 실패',
+          hintKo: null,
+          timestamp: Date.now(),
+        },
+      }));
+    } finally {
+      setPingingProvider(null);
     }
   };
 
@@ -649,7 +678,7 @@ export function DiagnosticsScreen({
           </button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
           {ALL_PROVIDERS.map((p) => {
             const ok = Boolean(health?.providers?.[p]);
             return (
@@ -659,6 +688,71 @@ export function DiagnosticsScreen({
                 style={{ justifyContent: 'center' }}
               >
                 {PROVIDER_LABEL_KO[p]}: {ok ? '키 있음' : '키 없음'}
+              </div>
+            );
+          })}
+          <div
+            className={`pill ${health?.opinet || providerDiag?.opinet ? 'pill-unanimous' : 'pill-tie'}`}
+            style={{ justifyContent: 'center' }}
+          >
+            오피넷 유가: {health?.opinet || providerDiag?.opinet ? '키 있음' : '키 없음'}
+          </div>
+        </div>
+
+        <div
+          className="stack"
+          style={{
+            background: '#0b1222',
+            border: '1px solid var(--border)',
+            borderRadius: 10,
+            padding: '8px 10px',
+            gap: 6,
+            fontSize: 11,
+          }}
+        >
+          <span className="muted" style={{ fontWeight: 700 }}>
+            공급자별 1회 수동 핑 진단 (버튼 탭 시 1건 호출)
+          </span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
+            {(['tmap', 'naver', 'kakao', 'opinet'] as Array<ProviderId | 'opinet'>).map((target) => {
+              const label = target === 'opinet' ? '오피넷' : PROVIDER_LABEL_KO[target];
+              const pr = pingResults[target];
+              return (
+                <button
+                  key={`ping-${target}`}
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={pingingProvider !== null}
+                  onClick={() => void handlePingProvider(target)}
+                  style={{ minHeight: 30, fontSize: 11, justifyContent: 'space-between', padding: '0 8px' }}
+                >
+                  <span>{label} 1회 핑</span>
+                  <span className="tabular muted">
+                    {pingingProvider === target
+                      ? '확인중…'
+                      : pr
+                        ? `${pr.ok ? 'OK' : pr.code} ${pr.latencyMs}ms`
+                        : '실행'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {Object.values(pingResults).map((pr) => {
+            if (!pr) return null;
+            const label = pr.provider === 'opinet' ? '오피넷' : PROVIDER_LABEL_KO[pr.provider];
+            return (
+              <div
+                key={`ping-res-${pr.provider}`}
+                className="muted"
+                style={{
+                  fontSize: 10.5,
+                  color: pr.ok ? '#86efac' : '#fde68a',
+                  lineHeight: 1.4,
+                }}
+              >
+                <strong>{label}</strong> ({pr.code} · {pr.latencyMs}ms): {pr.message}
+                {pr.hintKo ? ` — ${pr.hintKo}` : ''}
               </div>
             );
           })}

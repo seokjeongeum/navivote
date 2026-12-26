@@ -10,7 +10,13 @@ import {
   PROVIDER_COLOR,
   TIE_REASON_KO,
 } from '../services/format';
-import { downloadDriveHistoryJson, downloadVoteLogJson } from '../services/storage';
+import {
+  downloadDriveHistoryCsv,
+  downloadDriveHistoryJson,
+  downloadVoteLogCsv,
+  downloadVoteLogJson,
+} from '../services/storage';
+import { summarizeCommuteCorridors } from '../services/tripCost';
 import type { DriveHistoryEntry, VoteLogEntry } from '../types/app';
 
 interface VoteLogScreenProps {
@@ -45,6 +51,11 @@ export function VoteLogScreen({
     if (filter === 'all') return driveHistory;
     return driveHistory.filter((d) => d.mode === filter);
   }, [driveHistory, filter]);
+
+  const commuteCorridors = useMemo(
+    () => summarizeCommuteCorridors(filteredDrives),
+    [filteredDrives],
+  );
 
   const stats = useMemo(() => {
     let totalDistanceM = 0;
@@ -103,10 +114,24 @@ export function VoteLogScreen({
             주행 {driveHistory.length}건 · 투표 {entries.length}건 (로컬 보관)
           </div>
         </div>
-        <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ gap: 5 }}>
           <button
             type="button"
             className="btn btn-sm"
+            style={{ padding: '0 8px' }}
+            disabled={viewMode === 'report' ? filteredDrives.length === 0 : entries.length === 0}
+            onClick={() =>
+              viewMode === 'report'
+                ? downloadDriveHistoryCsv(filteredDrives)
+                : downloadVoteLogCsv(entries)
+            }
+          >
+            <Download size={13} /> CSV
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ padding: '0 8px' }}
             disabled={viewMode === 'report' ? filteredDrives.length === 0 : entries.length === 0}
             onClick={() =>
               viewMode === 'report'
@@ -114,15 +139,16 @@ export function VoteLogScreen({
                 : downloadVoteLogJson(entries)
             }
           >
-            <Download size={14} /> JSON
+            <Download size={13} /> JSON
           </button>
           <button
             type="button"
             className="btn btn-sm btn-danger"
+            style={{ padding: '0 8px' }}
             disabled={viewMode === 'report' ? driveHistory.length === 0 : entries.length === 0}
             onClick={viewMode === 'report' ? onClearDriveHistory : onClear}
           >
-            <Trash2 size={14} /> 삭제
+            <Trash2 size={13} /> 삭제
           </button>
         </div>
       </div>
@@ -228,6 +254,48 @@ export function VoteLogScreen({
               })}
             </div>
           </div>
+
+          {commuteCorridors.length > 0 && (
+            <div className="card stack" style={{ gap: 8 }}>
+              <div className="row-between">
+                <strong style={{ fontSize: 13 }}>구간 · 시간대별 평균 소요시간</strong>
+                <span className="muted" style={{ fontSize: 11 }}>상위 {commuteCorridors.length}개 구간</span>
+              </div>
+              {commuteCorridors.map((c) => (
+                <div
+                  key={c.corridorKey}
+                  className="stack"
+                  style={{
+                    background: '#0b1222',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '8px 10px',
+                    gap: 5,
+                    fontSize: 11.5,
+                  }}
+                >
+                  <div className="row-between">
+                    <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {c.originName} → {c.destinationName}
+                    </strong>
+                    <span className="muted tabular" style={{ flexShrink: 0 }}>
+                      {c.count}회 · 평균 {formatDurationKo(c.avgElapsedSec)}
+                    </span>
+                  </div>
+                  <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+                    {c.buckets.map((b) => (
+                      <span key={b.bucket} className="pill tabular" style={{ fontSize: 10.5 }}>
+                        {b.labelKo}: {formatDurationKo(b.avgElapsedSec)} ({b.count})
+                      </span>
+                    ))}
+                    <span className="pill pill-unanimous tabular" style={{ fontSize: 10.5 }}>
+                      최단 {formatDurationKo(c.bestElapsedSec)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {filteredDrives.length === 0 ? (
             <div className="card muted" style={{ fontSize: 13, textAlign: 'center', padding: 24 }}>

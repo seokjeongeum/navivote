@@ -14,6 +14,7 @@ const TEST_CONFIG: AppConfig = {
   naverClientSecret: '',
   kakaoRestApiKey: '',
   dataGoKrApiKey: '',
+  opinetApiKey: '',
   tmapDailyLimit: 1000,
   naverDailyLimit: 5000,
   kakaoDailyLimit: 5000,
@@ -81,6 +82,28 @@ describe('ProviderCircuitBreaker & diagnostics routes', () => {
       assert.equal(diag.circuitBreakers.naver.state, 'CLOSED');
       assert.equal(diag.circuitBreakers.kakao.state, 'CLOSED');
       assert.deepEqual(diag.providers, { tmap: false, naver: false, kakao: false });
+      assert.equal(diag.opinet, false);
+
+      const badPing = await app.inject({
+        method: 'POST',
+        url: '/api/diagnostics/providers/ping',
+        payload: { provider: 'unknown' },
+      });
+      assert.equal(badPing.statusCode, 400);
+
+      for (const p of ['tmap', 'naver', 'kakao', 'opinet']) {
+        const pingRes = await app.inject({
+          method: 'POST',
+          url: '/api/diagnostics/providers/ping',
+          payload: { provider: p },
+        });
+        assert.equal(pingRes.statusCode, 200);
+        const ping = pingRes.json();
+        assert.equal(ping.ok, false);
+        assert.equal(ping.provider, p);
+        assert.equal(ping.code, 'MISSING_KEY');
+        assert.ok(ping.hintKo);
+      }
 
       const resetRes = await app.inject({
         method: 'POST',

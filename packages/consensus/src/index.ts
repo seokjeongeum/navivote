@@ -9,5 +9,6 @@ export * from './deadReckoning';
 export * from './trafficSummary';
 export * from './voiceCommands';
 export * from './waypointOptimizer';
+export * from './koreanSearch';
 export * from './voter';
 export * from './tracker';

@@ -539,6 +539,10 @@
             <li><strong>설치 완료 상태 점검:</strong> 홈 화면 아이콘이 회색/대기 중이면 Sideloadly에서 <code>Local Anisette</code>로 <code>.ipa</code>를 다시 설치하세요.</li>
           </ol>
         </details>
+
+        <button id="downloadIcsBtn" type="button" class="mini-btn primary" style="width: 100%; min-width: 0;">
+          무료 7일 재서명 D+6 캘린더 알림 등록 (.ics)
+        </button>
       </section>
 
       <details class="optional-details" aria-label="SideStore 전용 선택 섹션">
@@ -621,6 +625,50 @@
           });
         }
         persistAndRenderSteps();
+
+        var icsBtn = document.getElementById('downloadIcsBtn');
+        if (icsBtn) {
+          icsBtn.addEventListener('click', function () {
+            var pad = function (n) { return String(n).padStart(2, '0'); };
+            var now = new Date();
+            var target = new Date(now.getTime() + 6 * 86400000 + 9 * 3600000);
+            var y = target.getUTCFullYear();
+            var m = pad(target.getUTCMonth() + 1);
+            var d = pad(target.getUTCDate());
+            var stamp =
+              now.getUTCFullYear() + pad(now.getUTCMonth() + 1) + pad(now.getUTCDate()) +
+              'T' + pad(now.getUTCHours()) + pad(now.getUTCMinutes()) + pad(now.getUTCSeconds()) + 'Z';
+            var ics = [
+              'BEGIN:VCALENDAR',
+              'VERSION:2.0',
+              'PRODID:-//NaviVote//iOS 7-Day Resign Reminder//KO',
+              'CALSCALE:GREGORIAN',
+              'BEGIN:VEVENT',
+              'UID:navivote-resign-' + now.getTime() + '@navivote.vercel.app',
+              'DTSTAMP:' + stamp,
+              'DTSTART:' + y + m + d + 'T000000Z',
+              'DTEND:' + y + m + d + 'T003000Z',
+              'SUMMARY:[NaviVote] 무료 Apple ID 재서명 알림 (D-1)',
+              'DESCRIPTION:내일 무료 Apple ID 7일 서명이 만료됩니다. Windows Sideloadly(Local Anisette) 또는 SideStore로 재서명하세요. https://navivote.vercel.app/ios/index.html',
+              'URL:https://navivote.vercel.app/ios/index.html',
+              'BEGIN:VALARM',
+              'ACTION:DISPLAY',
+              'DESCRIPTION:NaviVote iOS 앱 재서명 시점입니다 (만료 D-1).',
+              'TRIGGER:PT0M',
+              'END:VALARM',
+              'END:VEVENT',
+              'END:VCALENDAR',
+              '',
+            ].join('\r\n');
+            var blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = 'navivote-resign-reminder.ics';
+            a.click();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+          });
+        }
 
         var sourceUrl =
           'https://github.com/seokjeongeum/navivote/releases/download/ios-latest/sidestore-source.json';

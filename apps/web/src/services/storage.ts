@@ -1,4 +1,5 @@
 import { DEFAULT_PRIORITY_ORDER, type LatLng } from '@navivote/consensus';
+import { DEFAULT_FUEL_CONFIG } from './tripCost';
 import type {
   ApiMode,
   AppSettings,
@@ -43,6 +44,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   soundEffectsEnabled: true,
   themeMode: 'auto',
   apiBaseUrl: '',
+  fuelConfig: { ...DEFAULT_FUEL_CONFIG },
 };
 
 export const DEFAULT_FAVORITES: FavoritePlace[] = [
@@ -133,6 +135,10 @@ export function loadSettings(): AppSettings {
       Array.isArray(saved.priorityOrder) && saved.priorityOrder.length === 3
         ? saved.priorityOrder
         : [...DEFAULT_PRIORITY_ORDER],
+    fuelConfig: {
+      ...DEFAULT_FUEL_CONFIG,
+      ...(saved.fuelConfig ?? {}),
+    },
   };
 }
 
@@ -267,6 +273,92 @@ export function downloadDriveHistoryJson(entries: DriveHistoryEntry[]): void {
   a.download = `navivote-drives-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function escapeCsvCell(value: string | number | boolean | null | undefined): string {
+  const str = value === null || value === undefined ? '' : String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function triggerCsvDownload(filename: string, rows: Array<Array<string | number | boolean | null | undefined>>): void {
+  // Include UTF-8 BOM so Windows Excel renders Korean text without mojibake
+  const csv = '\uFEFF' + rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function downloadDriveHistoryCsv(entries: DriveHistoryEntry[]): void {
+  const header = [
+    '종료시각',
+    '모드',
+    '주행방식',
+    '출발지',
+    '목적지',
+    '거리(m)',
+    '소요시간(초)',
+    '도착여부',
+    '총투표',
+    '만장일치',
+    '다수결',
+    '동률',
+    '티맵채택',
+    '네이버채택',
+    '카카오채택',
+  ];
+  const rows = entries.map((d) => [
+    new Date(d.endedAt).toISOString(),
+    d.mode,
+    d.driveMode,
+    d.originName,
+    d.destinationName,
+    d.distanceM,
+    d.elapsedSec,
+    d.arrived ? 'Y' : 'N',
+    d.voteCounts.total,
+    d.voteCounts.unanimous,
+    d.voteCounts.majority,
+    d.voteCounts.tie,
+    d.providerWinCounts?.tmap ?? 0,
+    d.providerWinCounts?.naver ?? 0,
+    d.providerWinCounts?.kakao ?? 0,
+  ]);
+  triggerCsvDownload(`navivote-drives-${new Date().toISOString().slice(0, 10)}.csv`, [header, ...rows]);
+}
+
+export function downloadVoteLogCsv(entries: VoteLogEntry[]): void {
+  const header = [
+    '시각',
+    '트리거',
+    '상태',
+    '동률해소',
+    '채택공급자',
+    '도로명',
+    '회전',
+    '남은거리(m)',
+    '요약',
+    '미연결',
+  ];
+  const rows = entries.map((e) => [
+    new Date(e.timestamp).toISOString(),
+    e.trigger,
+    e.status,
+    e.tieBreakReason,
+    e.winningProvider ?? '',
+    e.roadName,
+    e.maneuver,
+    e.distanceToTurnM,
+    e.summaryKo,
+    e.offlineProviders.join('|'),
+  ]);
+  triggerCsvDownload(`navivote-votes-${new Date().toISOString().slice(0, 10)}.csv`, [header, ...rows]);
 }
 
 export const FAVORITE_ETA_CACHE_TTL_MS = 5 * 60_000;

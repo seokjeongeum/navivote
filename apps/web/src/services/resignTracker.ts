@@ -100,3 +100,64 @@ export function markResignedNow(nowMs = Date.now()): ResignStatus {
   });
   return getResignStatus(nowMs);
 }
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatIcsUtcStamp(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}${pad2(d.getUTCMonth() + 1)}${pad2(d.getUTCDate())}T${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}${pad2(d.getUTCSeconds())}Z`;
+}
+
+/**
+ * Generates an RFC 5545 .ics calendar event at D+6 09:00 KST (00:00 UTC) so free
+ * Apple ID users receive a native OS notification 1 day before 7-day expiration ($0).
+ */
+export function buildResignIcsContent(status: ResignStatus, nowMs = Date.now()): string {
+  const reminderStartMs = status.signedAtMs + 6 * DAY_MS;
+  const kstDate = new Date(reminderStartMs + 9 * 3600_000);
+  const y = kstDate.getUTCFullYear();
+  const m = pad2(kstDate.getUTCMonth() + 1);
+  const d = pad2(kstDate.getUTCDate());
+  // 09:00–09:30 KST == 00:00–00:30 UTC
+  const dtStart = `${y}${m}${d}T000000Z`;
+  const dtEnd = `${y}${m}${d}T003000Z`;
+  const dtStamp = formatIcsUtcStamp(nowMs);
+  const uid = `navivote-resign-${status.signedAtMs}@navivote.vercel.app`;
+
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//NaviVote//iOS 7-Day Resign Reminder//KO',
+    'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT',
+    `UID:${uid}`,
+    `DTSTAMP:${dtStamp}`,
+    `DTSTART:${dtStart}`,
+    `DTEND:${dtEnd}`,
+    'SUMMARY:[NaviVote] 무료 Apple ID 재서명 알림 (D-1)',
+    'DESCRIPTION:내일 무료 Apple ID 7일 서명이 만료됩니다. Windows Sideloadly(Local Anisette) 또는 SideStore로 재서명하세요. https://navivote.vercel.app/ios/index.html',
+    'URL:https://navivote.vercel.app/ios/index.html',
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'DESCRIPTION:NaviVote iOS 앱 재서명 시점입니다 (만료 D-1).',
+    'TRIGGER:PT0M',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+}
+
+export function downloadResignIcs(status: ResignStatus): void {
+  if (typeof document === 'undefined') return;
+  const content = buildResignIcsContent(status);
+  const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `navivote-resign-reminder.ics`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

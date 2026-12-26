@@ -8,6 +8,7 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  Fuel,
   GitCompareArrows,
   ListOrdered,
   MapPin,
@@ -22,7 +23,11 @@ import { DeepLinkBar } from '../components/DeepLinkBar';
 import { MapCanvas } from '../components/MapCanvas';
 import { TurnListSheet } from '../components/TurnListSheet';
 import { VoterBadges } from '../components/VoterBadges';
-import { requestConsensus } from '../services/apiClient';
+import {
+  fetchNearbyCheapStations,
+  fetchOpinetPrices,
+  requestConsensus,
+} from '../services/apiClient';
 import {
   formatConsensusStatusKo,
   formatDistanceKo,
@@ -32,6 +37,14 @@ import {
   PREFERENCE_LABEL_KO,
   PROVIDER_COLOR,
 } from '../services/format';
+import {
+  DEFAULT_FUEL_CONFIG,
+  estimateTripTotalCostKrw,
+  FUEL_META,
+  resolveEffectiveFuelPrice,
+  type OpinetAvgPricesResponse,
+  type OpinetNearbyResponse,
+} from '../services/tripCost';
 import type { AppSettings, ConsensusResponse, DriveMode, TripPlan } from '../types/app';
 
 interface PreviewScreenProps {
@@ -72,6 +85,51 @@ export function PreviewScreen({
   const [updatingWaypoints, setUpdatingWaypoints] = useState(false);
   const [batchComparing, setBatchComparing] = useState(false);
   const [turnListOpen, setTurnListOpen] = useState(false);
+  const [fuelPrices, setFuelPrices] = useState<OpinetAvgPricesResponse | null>(null);
+  const [nearbyFuel, setNearbyFuel] = useState<OpinetNearbyResponse | null>(null);
+  const [loadingNearbyFuel, setLoadingNearbyFuel] = useState(false);
+  const [nearbyRadiusM, setNearbyRadiusM] = useState<3000 | 5000>(3000);
+  const [nearbySort, setNearbySort] = useState<1 | 2>(1);
+
+  const fuelConfig = settings.fuelConfig ?? DEFAULT_FUEL_CONFIG;
+  const effectiveFuel = useMemo(
+    () => resolveEffectiveFuelPrice(fuelConfig, fuelPrices),
+    [fuelConfig, fuelPrices],
+  );
+
+  useEffect(() => {
+    let active = true;
+    void fetchOpinetPrices(settings.apiBaseUrl)
+      .then((res) => {
+        if (active) setFuelPrices(res);
+      })
+      .catch(() => {
+        if (active) setFuelPrices(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [settings.apiBaseUrl]);
+
+  const handleLoadNearbyFuel = async (radiusM = nearbyRadiusM, sort = nearbySort) => {
+    const prodCode = FUEL_META[fuelConfig.fuelType].opinetProdCode ?? 'B027';
+    setLoadingNearbyFuel(true);
+    try {
+      const res = await fetchNearbyCheapStations({
+        apiBaseUrl: settings.apiBaseUrl,
+        lat: trip.origin.lat,
+        lng: trip.origin.lng,
+        prodCode,
+        radiusM,
+        sort,
+      });
+      setNearbyFuel(res);
+    } catch {
+      setNearbyFuel(null);
+    } finally {
+      setLoadingNearbyFuel(false);
+    }
+  };
 
   useEffect(() => {
     cacheRef.current[trip.preference] = {
@@ -178,15 +236,25 @@ export function PreviewScreen({
     routes.find((r) => r.provider === vote.winningProvider) ?? routes[0] ?? null;
 
   const routeMetrics = useMemo(() => {
-    if (routes.length === 0) return { minDurationSec: Infinity, minTollKrw: Infinity };
+    if (routes.length === 0) {
+      return { minDurationSec: Infinity, minTollKrw: Infinity, minTotalCostKrw: Infinity };
+    }
     let minDurationSec = Infinity;
     let minTollKrw = Infinity;
+    let minTotalCostKrw = Infinity;
     for (const r of routes) {
       if (r.summary.totalDurationSec < minDurationSec) minDurationSec = r.summary.totalDurationSec;
       if (r.summary.tollFareKrw < minTollKrw) minTollKrw = r.summary.tollFareKrw;
+      const cost = estimateTripTotalCostKrw(
+        r.summary.totalDistanceM,
+        r.summary.tollFareKrw,
+        effectiveFuel.unitPriceKrw,
+        fuelConfig.efficiencyKmPerUnit,
+      );
+      if (cost.totalCostKrw < minTotalCostKrw) minTotalCostKrw = cost.totalCostKrw;
     }
-    return { minDurationSec, minTollKrw };
-  }, [routes]);
+    return { minDurationSec, minTollKrw, minTotalCostKrw };
+  }, [routes, effectiveFuel.unitPriceKrw, fuelConfig.efficiencyKmPerUnit]);
 
   return (
     <div className="screen-scroll">
@@ -431,18 +499,33 @@ export function PreviewScreen({
       </div>
 
       <div className="stack">
-        <p className="section-label">공급자별 ETA · 통행료 · 혼잡도 비교</p>
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: 6 }}>
+          <p className="section-label" style={{ margin: 0 }}>공급자별 ETA · 총 비용 · 혼잡도 비교</p>
+          <span
+            className={`pill ${effectiveFuel.source === 'opinet' ? 'pill-unanimous' : 'pill-tie'}`}
+            style={{ fontSize: 10 }}
+          >
+            {effectiveFuel.labelKo} · {FUEL_META[fuelConfig.fuelType].labelKo}{' '}
+            {effectiveFuel.unitPriceKrw.toLocaleString('ko-KR')}원
+          </span>
+        </div>
         {routes.length >= 2 && (
           <div className="card compare-matrix-card" aria-label="3사 경로 비교 요약표">
             <div className="compare-matrix-row header muted">
               <span>내비</span>
               <span>소요시간</span>
-              <span>통행료</span>
+              <span>총 비용(통행+유류)</span>
               <span>혼잡 구간</span>
             </div>
             {routes.map((route) => {
               const isFastest = route.summary.totalDurationSec === routeMetrics.minDurationSec;
-              const isCheapest = route.summary.tollFareKrw === routeMetrics.minTollKrw;
+              const cost = estimateTripTotalCostKrw(
+                route.summary.totalDistanceM,
+                route.summary.tollFareKrw,
+                effectiveFuel.unitPriceKrw,
+                fuelConfig.efficiencyKmPerUnit,
+              );
+              const isCheapestTotal = cost.totalCostKrw === routeMetrics.minTotalCostKrw;
               const ts = summarizeRouteTraffic(route);
               return (
                 <div key={`mx-${route.provider}`} className="compare-matrix-row tabular">
@@ -454,8 +537,8 @@ export function PreviewScreen({
                     {isFastest && <em className="compare-tag fast"> 최단</em>}
                   </span>
                   <span>
-                    {formatTollKo(route.summary.tollFareKrw)}
-                    {isCheapest && routeMetrics.minTollKrw < Infinity && (
+                    {cost.totalCostKrw.toLocaleString('ko-KR')}원
+                    {isCheapestTotal && routeMetrics.minTotalCostKrw < Infinity && (
                       <em className="compare-tag cheap"> 최저</em>
                     )}
                   </span>
@@ -472,6 +555,12 @@ export function PreviewScreen({
           const isWinner = route.provider === vote.winningProvider;
           const delta = route.summary.totalDurationSec - winnerEta;
           const ts = summarizeRouteTraffic(route);
+          const cost = estimateTripTotalCostKrw(
+            route.summary.totalDistanceM,
+            route.summary.tollFareKrw,
+            effectiveFuel.unitPriceKrw,
+            fuelConfig.efficiencyKmPerUnit,
+          );
           return (
             <div
               key={route.provider}
@@ -500,10 +589,15 @@ export function PreviewScreen({
                   {formatDurationKo(route.summary.totalDurationSec)}
                 </span>
               </div>
-              <div className="row-between muted tabular" style={{ fontSize: 12, marginTop: 6 }}>
+              <div className="row-between muted tabular" style={{ fontSize: 12, marginTop: 6, flexWrap: 'wrap', gap: 4 }}>
                 <span>
                   {formatDistanceKo(route.summary.totalDistanceM)} · 통행료{' '}
-                  {formatTollKo(route.summary.tollFareKrw)}
+                  {formatTollKo(route.summary.tollFareKrw)} · 유류 약{' '}
+                  {cost.fuelCostKrw.toLocaleString('ko-KR')}원 (총{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {cost.totalCostKrw.toLocaleString('ko-KR')}원
+                  </strong>
+                  )
                 </span>
                 <span
                   style={{
@@ -540,6 +634,123 @@ export function PreviewScreen({
             </div>
           );
         })}
+
+        <div className="card stack" style={{ gap: 8 }}>
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: 6 }}>
+            <strong style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 5 }}>
+              <Fuel size={14} color="#34d399" />
+              출발지 반경 내 최저가 주유소 (오피넷)
+            </strong>
+            <div className="row" style={{ gap: 5 }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${nearbyRadiusM === 3000 ? 'btn-primary' : ''}`}
+                style={{ minHeight: 26, padding: '0 7px', fontSize: 10.5 }}
+                onClick={() => {
+                  setNearbyRadiusM(3000);
+                  if (nearbyFuel) void handleLoadNearbyFuel(3000, nearbySort);
+                }}
+              >
+                3km
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${nearbyRadiusM === 5000 ? 'btn-primary' : ''}`}
+                style={{ minHeight: 26, padding: '0 7px', fontSize: 10.5 }}
+                onClick={() => {
+                  setNearbyRadiusM(5000);
+                  if (nearbyFuel) void handleLoadNearbyFuel(5000, nearbySort);
+                }}
+              >
+                5km
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ minHeight: 26, padding: '0 7px', fontSize: 10.5 }}
+                onClick={() => {
+                  const nextSort: 1 | 2 = nearbySort === 1 ? 2 : 1;
+                  setNearbySort(nextSort);
+                  if (nearbyFuel) void handleLoadNearbyFuel(nearbyRadiusM, nextSort);
+                }}
+              >
+                {nearbySort === 1 ? '가격순' : '거리순'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={loadingNearbyFuel}
+                style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
+                onClick={() => void handleLoadNearbyFuel(nearbyRadiusM, nearbySort)}
+              >
+                {loadingNearbyFuel ? '조회 중…' : '최저가 주유소 조회'}
+              </button>
+            </div>
+          </div>
+
+          {nearbyFuel && !nearbyFuel.ok && (
+            <div className="alert-box alert-info" style={{ fontSize: 11.5 }}>
+              {nearbyFuel.source === 'missing_key'
+                ? '오피넷 무료 인증키(OPINET_API_KEY)가 설정되지 않아 반경 내 주유소를 조회할 수 없습니다.'
+                : nearbyFuel.error?.message ?? '주유소 조회 실패'}
+            </div>
+          )}
+
+          {nearbyFuel?.ok && nearbyFuel.stations.length === 0 && (
+            <div className="muted" style={{ fontSize: 12 }}>
+              반경 {nearbyFuel.radiusM / 1000}km 내 조건에 맞는 주유소가 없습니다.
+            </div>
+          )}
+
+          {nearbyFuel?.ok && nearbyFuel.stations.length > 0 && (
+            <div className="stack" style={{ gap: 6 }}>
+              {nearbyFuel.stations.slice(0, 6).map((st) => (
+                <div
+                  key={st.id}
+                  className="row-between"
+                  style={{
+                    background: '#0b1222',
+                    border: '1px solid var(--border)',
+                    borderRadius: 9,
+                    padding: '7px 10px',
+                    gap: 8,
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {st.name}
+                    </div>
+                    <div className="muted tabular" style={{ fontSize: 10.5 }}>
+                      {st.brandNameKo} · {formatDistanceKo(st.distanceM)}
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                    <strong className="tabular" style={{ color: '#6ee7b7' }}>
+                      {st.priceKrw.toLocaleString('ko-KR')}원
+                    </strong>
+                    {trip.waypoints.length < 3 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ minHeight: 26, padding: '0 7px', fontSize: 10.5 }}
+                        disabled={updatingWaypoints}
+                        onClick={() =>
+                          void handleUpdateWaypoints([
+                            ...trip.waypoints,
+                            { name: st.name, lat: st.lat, lng: st.lng },
+                          ])
+                        }
+                      >
+                        경유지 추가
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="stack">

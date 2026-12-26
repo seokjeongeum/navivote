@@ -176,13 +176,26 @@ export interface ProviderBreakerStatus {
   lastSuccessAtMs: number | null;
 }
 
+import type { OpinetAvgPricesResponse, OpinetNearbyResponse } from './tripCost';
+
 export interface ProviderDiagnosticsResponse {
   ok: boolean;
   timestamp: number;
   providers: Record<ProviderId, boolean>;
   poiProviders: { kakao: boolean; tmap: boolean };
+  opinet?: boolean;
   circuitBreakers: Record<ProviderId, ProviderBreakerStatus>;
   summaryKo: string;
+}
+
+export interface ProviderPingResponse {
+  ok: boolean;
+  provider: ProviderId | 'opinet';
+  latencyMs: number;
+  code: string;
+  message: string;
+  hintKo: string | null;
+  timestamp: number;
 }
 
 export async function fetchProviderDiagnostics(
@@ -190,7 +203,7 @@ export async function fetchProviderDiagnostics(
 ): Promise<ProviderDiagnosticsResponse> {
   energyProfiler.recordNetworkRequest('health');
   const base = resolveBaseUrl(apiBaseUrl);
-  const res = await fetch(`${base}/api/diagnostics/providers`);
+  const res = await fetch(`${base}/api/diagnostics/providers`, { cache: 'no-store' });
   return readJson<ProviderDiagnosticsResponse>(res);
 }
 
@@ -209,5 +222,47 @@ export async function resetProviderBreakers(
     body: JSON.stringify({ provider }),
   });
   return readJson(res);
+}
+
+export async function pingProvider(
+  apiBaseUrl: string,
+  provider: ProviderId | 'opinet',
+): Promise<ProviderPingResponse> {
+  const base = resolveBaseUrl(apiBaseUrl);
+  const res = await fetch(`${base}/api/diagnostics/providers/ping`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider }),
+    cache: 'no-store',
+  });
+  return readJson<ProviderPingResponse>(res);
+}
+
+export async function fetchOpinetPrices(
+  apiBaseUrl: string,
+): Promise<OpinetAvgPricesResponse> {
+  const base = resolveBaseUrl(apiBaseUrl);
+  const res = await fetch(`${base}/api/fuel/prices`, { cache: 'no-store' });
+  return readJson<OpinetAvgPricesResponse>(res);
+}
+
+export async function fetchNearbyCheapStations(params: {
+  apiBaseUrl: string;
+  lat: number;
+  lng: number;
+  prodCode: 'B027' | 'B034' | 'D047' | 'K015';
+  radiusM?: number;
+  sort?: 1 | 2;
+}): Promise<OpinetNearbyResponse> {
+  const base = resolveBaseUrl(params.apiBaseUrl);
+  const qs = new URLSearchParams({
+    lat: String(params.lat),
+    lng: String(params.lng),
+    prodcd: params.prodCode,
+    radius: String(params.radiusM ?? 3000),
+    sort: String(params.sort ?? 1),
+  });
+  const res = await fetch(`${base}/api/fuel/nearby?${qs.toString()}`, { cache: 'no-store' });
+  return readJson<OpinetNearbyResponse>(res);
 }
 

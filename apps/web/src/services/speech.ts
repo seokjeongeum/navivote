@@ -141,8 +141,29 @@ export function stopSpeech(): void {
 
 export function buildVoteAnnouncementKo(vote: NextTurnVote, spokenDistM?: number): string {
   const distText = spokenDistM && spokenDistM > 0 ? `${spokenDistM}미터 앞 ` : '';
-  const roadText = vote.roadName ? `${vote.roadName} 방면 ` : '';
+  const trimmedRoad = (vote.roadName ?? '').trim();
+  const isHighwayCue = /(IC|JC|분기점|고속도로|도시고속|진출)/i.test(
+    `${trimmedRoad} ${vote.instruction ?? ''}`,
+  );
+  const roadText = trimmedRoad
+    ? trimmedRoad.endsWith('방면')
+      ? `${trimmedRoad} `
+      : isHighwayCue
+        ? `${trimmedRoad} 진출 방면 `
+        : `${trimmedRoad} 방면 `
+    : '';
   const actionText = maneuverToKo(vote.maneuver);
+
+  let laneCue = '';
+  const laneVote = vote.laneVote;
+  if (laneVote && laneVote.lanes.length >= 2) {
+    const recLanes = laneVote.lanes.filter((l) => l.recommended).map((l) => l.index + 1);
+    if (recLanes.length > 0) {
+      const first = recLanes[0];
+      const last = recLanes[recLanes.length - 1];
+      laneCue = first === last ? `, 추천 ${first}차로` : `, 추천 ${first}~${last}차로`;
+    }
+  }
 
   let consensusText = '';
   if (vote.status === 'UNANIMOUS') {
@@ -155,12 +176,14 @@ export function buildVoteAnnouncementKo(vote: NextTurnVote, spokenDistM?: number
     consensusText =
       vote.tieBreakReason === 'CONTINUITY_HYSTERESIS'
         ? `의견이 갈려 기존 ${winLabel} 경로를 유지합니다.`
-        : `의견 동률로 ${winLabel} 경로를 선택했습니다.`;
+        : vote.tieBreakReason === 'IGNORE_EARLIEST_TURN'
+          ? `의견이 갈려 직진 후 재탐색합니다.`
+          : `의견 동률로 ${winLabel} 경로를 선택했습니다.`;
   } else if (vote.status === 'SINGLE_PROVIDER' && vote.winningProvider) {
     consensusText = `${PROVIDER_LABEL_KO[vote.winningProvider]} 단독 안내입니다.`;
   }
 
-  return `${distText}${roadText}${actionText}입니다. ${consensusText}`.trim();
+  return `${distText}${roadText}${actionText}${laneCue}입니다. ${consensusText}`.trim();
 }
 
 export function speakCameraAlertKo(
@@ -186,19 +209,86 @@ export function speakArrivalKo(destinationName: string): void {
   speakKo(`${destinationName} 부근 목적지에 도착했습니다. 경로 안내를 종료합니다.`);
 }
 
+/**
+ * Serializes consecutive camera/school-zone TTS alerts with a 4-second spacing
+ * window and a bounded pending slot (1 follow-up max) so overlapping alerts
+ * never cut each other off mid-sentence.
+ */
+export class SafetyAlertQueue {
+  private lastSpokenAtMs = -Infinity;
+  private lastKey = '';
+  private pending: { key: string; priority: number; text: string; enqueuedAtMs: number } | null = null;
+  private readonly minSpacingMs: number;
+  private readonly maxStaleMs: number;
+
+  constructor(minSpacingMs = 4_000, maxStaleMs = 12_000) {
+    this.minSpacingMs = minSpacingMs;
+    this.maxStaleMs = maxStaleMs;
+  }
+
+  public reset(): void {
+    this.lastSpokenAtMs = -Infinity;
+    this.lastKey = '';
+    this.pending = null;
+  }
+
+  public enqueue(key: string, text: string, priority: number, nowMs = Date.now()): string | null {
+    if (key === this.lastKey && nowMs - this.lastSpokenAtMs < this.maxStaleMs) {
+      return null;
+    }
+    if (nowMs - this.lastSpokenAtMs >= this.minSpacingMs) {
+      this.lastSpokenAtMs = nowMs;
+      this.lastKey = key;
+      this.pending = null;
+      return text;
+    }
+    if (!this.pending || priority >= this.pending.priority) {
+      this.pending = { key, priority, text, enqueuedAtMs: nowMs };
+    }
+    return null;
+  }
+
+  public flushDue(nowMs = Date.now()): string | null {
+    if (!this.pending) return null;
+    if (nowMs - this.pending.enqueuedAtMs > this.maxStaleMs) {
+      this.pending = null;
+      return null;
+    }
+    if (nowMs - this.lastSpokenAtMs < this.minSpacingMs) {
+      return null;
+    }
+    const item = this.pending;
+    this.pending = null;
+    this.lastSpokenAtMs = nowMs;
+    this.lastKey = item.key;
+    return item.text;
+  }
+}
+
 export class TurnSpeechAnnouncer {
   private lastDecisionKey = '';
   private firedThresholds = new Set<number>();
+  private lastSpokenText = '';
+  private lastSpokenAtMs = -Infinity;
+  private readonly dedupCooldownMs: number;
+
+  constructor(dedupCooldownMs = 8_000) {
+    this.dedupCooldownMs = dedupCooldownMs;
+  }
 
   public reset(): void {
     this.lastDecisionKey = '';
     this.firedThresholds.clear();
+    this.lastSpokenText = '';
+    this.lastSpokenAtMs = -Infinity;
   }
 
   public maybeSpeak(
     vote: NextTurnVote,
     enabled: boolean,
     soundEffectsEnabled = true,
+    nowMs = Date.now(),
+    silentForTest = false,
   ): string | null {
     if (!enabled || vote.status === 'NO_ROUTE' || !vote.decisionPoint) return null;
 
@@ -208,17 +298,34 @@ export class TurnSpeechAnnouncer {
       this.firedThresholds.clear();
     }
 
+    // Pick the tightest threshold already crossed (e.g., at 190m announce 200m, not stale 500m)
+    let targetThreshold: number | null = null;
     for (const threshold of THRESHOLDS_M) {
-      if (vote.distanceToTurnM <= threshold && !this.firedThresholds.has(threshold)) {
-        this.firedThresholds.add(threshold);
-        if (soundEffectsEnabled) {
-          playTurnChime(true);
-        }
-        const msg = buildVoteAnnouncementKo(vote, threshold);
-        speakKo(msg);
-        return msg;
+      if (vote.distanceToTurnM <= threshold) {
+        targetThreshold = threshold;
       }
     }
-    return null;
+    if (targetThreshold === null || this.firedThresholds.has(targetThreshold)) {
+      return null;
+    }
+    for (const threshold of THRESHOLDS_M) {
+      if (threshold >= targetThreshold) {
+        this.firedThresholds.add(threshold);
+      }
+    }
+
+    const msg = buildVoteAnnouncementKo(vote, targetThreshold);
+    if (msg === this.lastSpokenText && nowMs - this.lastSpokenAtMs < this.dedupCooldownMs) {
+      return null;
+    }
+    this.lastSpokenText = msg;
+    this.lastSpokenAtMs = nowMs;
+    if (!silentForTest) {
+      if (soundEffectsEnabled) {
+        playTurnChime(true);
+      }
+      speakKo(msg);
+    }
+    return msg;
   }
 }

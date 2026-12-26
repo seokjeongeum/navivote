@@ -240,5 +240,16 @@ Apple CarPlay 내비게이션 권한은 유료 개발자 계정($99/년)과 Appl
 3. 차량 헤드유닛(또는 PC의 Android Auto Desktop Head Unit `DHU`) 연결 시 `NaviVoteCarAppService` (`NavigationTemplate`)가 실행되어 휴대폰의 3사 다수결 회전 안내를 실시간 미러링합니다.
 4. 주행 중 Android 15 알림 창에서도 다음 회전 거리·도로명과 **`안내종료`** 버튼이 표시됩니다.
 
+---
+
+## 한국석유공사 오피넷 무료 실시간 유가 · 최저가 주유소 (`OPINET_API_KEY`)
+
+1. [오피넷 오픈 API 안내](https://www.opinet.co.kr/user/custapi/openApiIntro.do)에서 회원가입 후 **인증키 발급** (무료).
+2. 발급된 키를 서버 환경 변수 **`OPINET_API_KEY`**(`apps/api/.env` 또는 Vercel Production Environment Variables)에 등록합니다.
+3. 등록 즉시 아래 실시간(캐시 없음) 엔드포인트가 활성화됩니다:
+   - `GET /api/fuel/prices` — 전국 평균 휘발유(`B027`)·고급휘발유(`B034`)·경유(`D047`)·LPG(`K015`) 실시간 평균가 및 전일 대비 등락
+   - `GET /api/fuel/nearby?lat=&lng=&prodcd=B027&radius=3000&sort=1` — 출발지 반경 3km/5km 내 최저가/최단거리 주유소(`PreviewScreen` 경유지 추가 연동)
+4. 키가 아직 없을 때는 **`오피넷 미연결 · 수동 단가`** 배지가 표시되며 `설정`의 수동 단가·연비로 계산됩니다(전기차 `원/kWh`는 오피넷 미제공으로 항상 수동 입력).
+
 
 

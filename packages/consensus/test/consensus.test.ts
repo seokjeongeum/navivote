@@ -1297,4 +1297,24 @@ describe('Phase 18 voice commands & TSP waypoint optimizer', () => {
     assert.equal(optimal.changed, false);
     assert.equal(optimal.savedDistanceM, 0);
   });
+
+  it('matches Korean choseong, whitespace-stripped, and 1-edit typo queries cleanly', async () => {
+    const { extractChoseong, matchesKoreanQuery, rankLocalPlaces } = await import('../src/koreanSearch');
+    assert.equal(extractChoseong('판교역 신분당선'), 'ㅍㄱㅇ ㅅㅂㄷㅅ');
+    assert.equal(matchesKoreanQuery('판교역 신분당선', 'ㅍㄱㅇ'), true);
+    assert.equal(matchesKoreanQuery('동탄9동 시립도담어린이집', 'ㄷㅌ9'), true);
+    assert.equal(matchesKoreanQuery('노팅힐 라운지 방배점', '라운지방배'), true);
+    assert.equal(matchesKoreanQuery('판교테크노밸리', '판교테크노발리'), true);
+    assert.equal(matchesKoreanQuery('강남역', '부산역'), false);
+
+    const ranked = rankLocalPlaces(
+      [
+        { name: '서울역', address: '용산구 한강대로' },
+        { name: '판교역', address: '성남시 분당구' },
+        { name: '강남역', address: '강남구 강남대로' },
+      ],
+      'ㅍㄱㅇ',
+    );
+    assert.deepEqual(ranked.map((r) => r.name), ['판교역']);
+  });
 });

@@ -8,6 +8,7 @@ import { QuotaAndCacheManager } from './quota';
 import { extractClientIp, SlidingWindowRateLimiter } from './rateLimit';
 import { registerConsensusRoute } from './routes/consensus';
 import { registerDiagnosticsRoute } from './routes/diagnostics';
+import { registerFuelRoute } from './routes/fuel';
 import { registerHealthRoute } from './routes/health';
 import { registerPlacesRoute } from './routes/places';
 import { registerSafetyRoute } from './routes/safety';
@@ -88,6 +89,7 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<Fastif
 
   registerHealthRoute(app, config, quotaManager);
   registerDiagnosticsRoute(app, config, quotaManager, circuitBreaker);
+  registerFuelRoute(app, config);
   registerPlacesRoute(app, config);
   registerSafetyRoute(app, config);
   registerConsensusRoute(app, config, quotaManager, circuitBreaker);

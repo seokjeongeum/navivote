@@ -7,7 +7,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm --workspace=packages/consensus test && npm --workspace=packages/native-bridge test && npm --workspace=apps/api test",
+    "test": "npm --workspace=packages/consensus test && npm --workspace=packages/native-bridge test && npm --workspace=apps/api test && npm --workspace=apps/api exec -- tsx --test ../web/test/*.test.ts",
     "typecheck": "npm --workspace=packages/consensus run typecheck && npm --workspace=packages/native-bridge run typecheck && npm --workspace=apps/api run typecheck && npm --workspace=apps/web run typecheck",
     "dev:api": "npm --workspace=apps/api run dev",
     "dev:web": "npm --workspace=apps/web run dev",

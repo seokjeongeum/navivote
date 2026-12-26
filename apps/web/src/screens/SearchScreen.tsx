@@ -1,6 +1,7 @@
 import {
   DEFAULT_PRIORITY_ORDER,
   PROVIDER_LABEL_KO,
+  rankLocalPlaces,
   type LatLng,
   type NormalizedRoute,
   type PlaceCandidate,
@@ -46,6 +47,7 @@ import {
   PREFERENCE_LABEL_KO,
 } from '../services/format';
 import { getCurrentPlatformPosition, isNativeRuntime } from '../services/platform';
+import { getCachedPoiSearch, saveCachedPoiSearch } from '../services/poiCache';
 import {
   buildFavoriteEtaCacheKey,
   isFavoriteRegistered,
@@ -292,57 +294,65 @@ export function SearchScreen({
     };
   }, [locateCurrentOrigin]);
 
-  // Local immediate filter for autocomplete (0 quota)
+  const [poiCacheHit, setPoiCacheHit] = useState(false);
+
+  // Local immediate filter for autocomplete with choseong/whitespace/typo support (0 quota)
   const localMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     if (!q) return [];
     const seen = new Set<string>();
-    const list: Array<{ id: string; name: string; address: string; location: LatLng; tag: string }> = [];
+    const candidates: Array<{ id: string; name: string; address: string; location: LatLng; tag: string }> = [];
     for (const fav of favorites) {
       if (!isFavoriteRegistered(fav)) continue;
-      if (
-        fav.label.toLowerCase().includes(q) ||
-        fav.name.toLowerCase().includes(q) ||
-        fav.address.toLowerCase().includes(q)
-      ) {
-        const key = `${fav.name}:${fav.location.lat.toFixed(4)}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          list.push({
-            id: `fav:${fav.label}`,
-            name: fav.name,
-            address: fav.address,
-            location: fav.location,
-            tag: fav.label,
-          });
-        }
-      }
+      const key = `${fav.name}:${fav.location.lat.toFixed(4)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push({
+        id: `fav:${fav.label}`,
+        name: `${fav.label} ${fav.name}`,
+        address: fav.address,
+        location: fav.location,
+        tag: fav.label,
+      });
     }
     for (const rec of recents) {
-      if (rec.name.toLowerCase().includes(q) || rec.address.toLowerCase().includes(q)) {
-        const key = `${rec.name}:${rec.location.lat.toFixed(4)}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          list.push({
-            id: `rec:${rec.id}`,
-            name: rec.name,
-            address: rec.address,
-            location: rec.location,
-            tag: '최근',
-          });
-        }
-      }
+      const key = `${rec.name}:${rec.location.lat.toFixed(4)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push({
+        id: `rec:${rec.id}`,
+        name: rec.name,
+        address: rec.address,
+        location: rec.location,
+        tag: '최근',
+      });
     }
-    return list.slice(0, 4);
+    return rankLocalPlaces(candidates, q)
+      .slice(0, 4)
+      .map((item) => ({
+        ...item,
+        name:
+          item.tag !== '최근' && item.name.startsWith(`${item.tag} `)
+            ? item.name.slice(item.tag.length + 1)
+            : item.name,
+      }));
   }, [query, favorites, recents]);
 
-  // 350ms debounced remote autocomplete at >= 2 chars
+  // 350ms debounced remote autocomplete at >= 2 chars with 5-min local POI cache
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < 2 || !showAutocomplete) {
       setAutocompleteResults([]);
+      setPoiCacheHit(false);
       return;
     }
+    const cached = getCachedPoiSearch(settings.mode, trimmed, origin);
+    if (cached) {
+      setAutocompleteResults(cached.slice(0, 5));
+      setPoiCacheHit(true);
+      return;
+    }
+    setPoiCacheHit(false);
     let active = true;
     const timer = window.setTimeout(() => {
       searchPlaces({
@@ -352,6 +362,9 @@ export function SearchScreen({
         near: origin,
       })
         .then((res) => {
+          if (res.errors.length === 0 && res.places.length > 0) {
+            saveCachedPoiSearch(settings.mode, trimmed, res.places, origin);
+          }
           if (active) setAutocompleteResults(res.places.slice(0, 5));
         })
         .catch(() => {
@@ -368,9 +381,16 @@ export function SearchScreen({
     const trimmed = term.trim();
     if (!trimmed) return;
     setShowAutocomplete(false);
-    setSearching(true);
     setSearchAttempted(true);
     setSearchErrors([]);
+    const cached = getCachedPoiSearch(settings.mode, trimmed, origin);
+    if (cached) {
+      setResults(cached);
+      setPoiCacheHit(true);
+      return;
+    }
+    setPoiCacheHit(false);
+    setSearching(true);
     try {
       const res = await searchPlaces({
         apiBaseUrl: settings.apiBaseUrl,
@@ -378,6 +398,9 @@ export function SearchScreen({
         mode: settings.mode,
         near: origin,
       });
+      if (res.errors.length === 0 && res.places.length > 0) {
+        saveCachedPoiSearch(settings.mode, trimmed, res.places, origin);
+      }
       setResults(res.places);
       setSearchErrors(res.errors);
     } catch (err) {
@@ -694,6 +717,11 @@ export function SearchScreen({
 
         {showAutocomplete && (localMatches.length > 0 || autocompleteResults.length > 0) && (
           <div className="autocomplete-dropdown">
+            {poiCacheHit && autocompleteResults.length > 0 && (
+              <div className="muted" style={{ fontSize: 10.5, padding: '4px 10px 0' }}>
+                캐시됨 (5분 · 무료 쿼터 절약)
+              </div>
+            )}
             {localMatches.map((m) => (
               <button
                 key={m.id}

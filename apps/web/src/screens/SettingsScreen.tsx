@@ -11,21 +11,37 @@ import {
   ArrowUp,
   BellRing,
   CalendarClock,
+  CalendarPlus,
   Check,
   Copy,
+  Fuel,
   KeyRound,
   RefreshCw,
   Smartphone,
   Sparkles,
   Volume2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { fetchOpinetPrices } from '../services/apiClient';
 import { PROVIDER_COLOR } from '../services/format';
 import { scheduleIosResignReminder } from '../services/platform';
-import { getResignStatus, markResignedNow, type ResignStatus } from '../services/resignTracker';
+import {
+  downloadResignIcs,
+  getResignStatus,
+  markResignedNow,
+  type ResignStatus,
+} from '../services/resignTracker';
 import { playTurnChime } from '../services/soundEffects';
 import { speakKo } from '../services/speech';
 import { resetWebAppCachesAndReload } from '../services/swReset';
+import {
+  DEFAULT_FUEL_CONFIG,
+  FUEL_META,
+  resolveEffectiveFuelPrice,
+  type FuelConfig,
+  type FuelType,
+  type OpinetAvgPricesResponse,
+} from '../services/tripCost';
 import {
   checkLatestReleaseVersion,
   getAppBuildInfo,
@@ -56,16 +72,40 @@ export function SettingsScreen({
   const [resignNote, setResignNote] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [resettingCaches, setResettingCaches] = useState(false);
+  const [fuelPrices, setFuelPrices] = useState<OpinetAvgPricesResponse | null>(null);
+  const [loadingFuel, setLoadingFuel] = useState(false);
+
+  const fuelConfig: FuelConfig = settings.fuelConfig ?? DEFAULT_FUEL_CONFIG;
+  const effectiveFuel = resolveEffectiveFuelPrice(fuelConfig, fuelPrices);
+
+  const refreshFuelPrices = useCallback(async () => {
+    setLoadingFuel(true);
+    try {
+      const res = await fetchOpinetPrices(settings.apiBaseUrl);
+      setFuelPrices(res);
+    } catch {
+      setFuelPrices(null);
+    } finally {
+      setLoadingFuel(false);
+    }
+  }, [settings.apiBaseUrl]);
 
   useEffect(() => {
     let active = true;
     void checkLatestReleaseVersion(false).then((status) => {
       if (active) setReleaseStatus(status);
     });
+    void fetchOpinetPrices(settings.apiBaseUrl)
+      .then((res) => {
+        if (active) setFuelPrices(res);
+      })
+      .catch(() => {
+        if (active) setFuelPrices(null);
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [settings.apiBaseUrl]);
 
   const handleCopyAutoUrl = async (key: string, url: string) => {
     try {
@@ -84,7 +124,7 @@ export function SettingsScreen({
     setResignNote(
       notif.scheduled
         ? '재서명 시각이 기록되었으며 D+6 로컬 알림이 예약되었습니다.'
-        : '재서명 시각이 기록되었습니다 (웹/비권한 환경: 앱 내 배너로 안내).',
+        : '재서명 시각이 기록되었습니다 (웹/비권한 환경: 아래 .ics 캘린더 알림 권장).',
     );
   };
 
@@ -95,6 +135,15 @@ export function SettingsScreen({
     } catch {
       setResettingCaches(false);
     }
+  };
+
+  const updateFuelConfig = (patch: Partial<FuelConfig>) => {
+    onUpdateSettings({
+      fuelConfig: {
+        ...fuelConfig,
+        ...patch,
+      },
+    });
   };
 
   const movePriority = (idx: number, delta: -1 | 1) => {
@@ -479,14 +528,21 @@ export function SettingsScreen({
         <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
           앱 빌드 변경 시 자동으로 D-7로 초기화됩니다. SideStore/Sideloadly로 재서명한 직후 아래 버튼을 누르면 D+6 로컬 알림이 예약됩니다.
         </div>
-        <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
           <button
             type="button"
             className="btn btn-sm btn-primary"
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 160 }}
             onClick={() => void handleMarkResigned()}
           >
             재서명 완료 기록 (D-7 리셋)
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => downloadResignIcs(resignStatus)}
+          >
+            <CalendarPlus size={13} /> D+6 알림 (.ics)
           </button>
           <a href="/ios/index.html" className="btn btn-sm" style={{ textDecoration: 'none' }}>
             /ios 허브
@@ -497,6 +553,104 @@ export function SettingsScreen({
             {resignNote}
           </div>
         )}
+      </div>
+
+      <div className="card stack">
+        <div className="row-between">
+          <p className="section-label" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Fuel size={13} color="#34d399" />
+            유종 · 연비 · 실시간 유가 (오피넷)
+          </p>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={loadingFuel}
+            onClick={() => void refreshFuelPrices()}
+            style={{ minHeight: 26, padding: '0 8px', fontSize: 11 }}
+          >
+            <RefreshCw size={12} className={loadingFuel ? 'spin' : undefined} />
+            새로고침
+          </button>
+        </div>
+
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <span
+            className={`pill ${effectiveFuel.source === 'opinet' ? 'pill-unanimous' : 'pill-tie'}`}
+            style={{ fontSize: 10.5 }}
+          >
+            {effectiveFuel.labelKo}
+          </span>
+          <span className="muted tabular" style={{ fontSize: 11.5 }}>
+            적용 단가: <strong>{effectiveFuel.unitPriceKrw.toLocaleString('ko-KR')}원/{FUEL_META[fuelConfig.fuelType].unitKo}</strong>
+            {effectiveFuel.diffKrw !== null && (
+              <span>
+                {' '}({effectiveFuel.diffKrw > 0 ? '+' : ''}
+                {effectiveFuel.diffKrw.toFixed(2)})
+              </span>
+            )}
+          </span>
+        </div>
+
+        <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+          {(Object.keys(FUEL_META) as FuelType[]).map((ft) => (
+            <button
+              key={ft}
+              type="button"
+              className={`btn btn-sm ${fuelConfig.fuelType === ft ? 'btn-primary' : ''}`}
+              style={{ flex: '1 1 auto', minHeight: 30, fontSize: 11.5, padding: '0 8px' }}
+              onClick={() =>
+                updateFuelConfig({
+                  fuelType: ft,
+                  efficiencyKmPerUnit: FUEL_META[ft].defaultEfficiency,
+                  pricePerUnitKrw: FUEL_META[ft].defaultPriceKrw,
+                })
+              }
+            >
+              {FUEL_META[ft].labelKo}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <label className="stack" style={{ gap: 3, fontSize: 11.5 }}>
+            <span className="muted">연비 (km/{FUEL_META[fuelConfig.fuelType].unitKo})</span>
+            <input
+              type="number"
+              step="0.1"
+              min="1"
+              className="text-input tabular"
+              value={fuelConfig.efficiencyKmPerUnit}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                if (Number.isFinite(n) && n > 0) updateFuelConfig({ efficiencyKmPerUnit: n });
+              }}
+            />
+          </label>
+          <label className="stack" style={{ gap: 3, fontSize: 11.5 }}>
+            <span className="muted">수동 단가 (원/{FUEL_META[fuelConfig.fuelType].unitKo})</span>
+            <input
+              type="number"
+              step="10"
+              min="50"
+              className="text-input tabular"
+              value={fuelConfig.pricePerUnitKrw}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                if (Number.isFinite(n) && n > 0) updateFuelConfig({ pricePerUnitKrw: Math.round(n) });
+              }}
+            />
+          </label>
+        </div>
+
+        <div className="muted" style={{ fontSize: 11, lineHeight: 1.45 }}>
+          {fuelConfig.fuelType === 'ev'
+            ? '전기차(EV) 충전 단가는 오피넷에서 제공하지 않아 수동 단가로 계산됩니다.'
+            : fuelPrices?.source === 'missing_key'
+              ? '오피넷 무료 인증키(OPINET_API_KEY)가 아직 Vercel에 등록되지 않아 수동 단가로 계산됩니다. opinet.co.kr에서 무료 발급 후 등록하면 매 요청 실시간 유가·최저가 주유소가 활성화됩니다.'
+              : fuelPrices?.source === 'error'
+                ? `오피넷 호출 오류(${fuelPrices.error?.message ?? '응답 실패'}) — 수동 단가를 표시 중입니다.`
+                : '매 조회 시 캐시 없이 한국석유공사 오피넷 전국 평균 유가를 실시간 반영합니다.'}
+        </div>
       </div>
 
       <div className="card stack">

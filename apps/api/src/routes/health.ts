@@ -24,6 +24,7 @@ export function registerHealthRoute(
         kakao: hasKakao,
         tmap: hasTmap,
       },
+      opinet: Boolean(config.opinetApiKey),
       mockAvailable: true,
       scenarios: MOCK_SCENARIOS,
       quota: quotaManager.getSnapshot(),

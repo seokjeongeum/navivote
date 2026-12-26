@@ -81,9 +81,9 @@ import {
   unlockSoundEffects,
 } from '../services/soundEffects';
 import {
+  SafetyAlertQueue,
   speakArrivalKo,
-  speakCameraAlertKo,
-  speakSchoolZoneAlertKo,
+  speakKo,
   stopSpeech,
   TurnSpeechAnnouncer,
   unlockSpeechKo,
@@ -235,6 +235,9 @@ export function DriveHudScreen({
   const [extAppsOpen, setExtAppsOpen] = useState(false);
   const [simTunnel, setSimTunnel] = useState(false);
   const [gpsTunnelOrWeak, setGpsTunnelOrWeak] = useState(false);
+  const [gpsAccuracyM, setGpsAccuracyM] = useState<number | null>(null);
+  const prevTunnelWeakRef = useRef(false);
+  const safetyQueueRef = useRef(new SafetyAlertQueue(4_000, 12_000));
   const [deadReckoning, setDeadReckoning] = useState<{
     active: boolean;
     extrapolatedM: number;
@@ -661,6 +664,15 @@ export function DriveHudScreen({
       const tick = trackerRef.current.onGpsTick(pos, tickNow, accuracyM, liveSpeedKmh);
       setVote(tick.vote);
       setCooldownMs(tick.autoRefreshCooldownRemainingMs);
+      setGpsAccuracyM(
+        typeof accuracyM === 'number' && Number.isFinite(accuracyM)
+          ? Math.round(accuracyM)
+          : null,
+      );
+      if (prevTunnelWeakRef.current && !tick.gpsHealth.isTunnelOrWeak && (accuracyM === undefined || accuracyM <= 60)) {
+        setHudNotice('터널 탈출 · GPS 복구됨');
+      }
+      prevTunnelWeakRef.current = tick.gpsHealth.isTunnelOrWeak;
       setGpsTunnelOrWeak(tick.gpsHealth.isTunnelOrWeak);
       announcerRef.current.maybeSpeak(
         tick.vote,
@@ -841,19 +853,30 @@ export function DriveHudScreen({
       const key = `cam:${safetyEval.upcomingCamera.item.id}`;
       if (!spokenSafetyRef.current.has(key)) {
         spokenSafetyRef.current.add(key);
-        speakCameraAlertKo(
-          safetyEval.upcomingCamera.item.speedLimitKmh,
-          safetyEval.upcomingCamera.distanceM,
-          safetyEval.upcomingCamera.item.type === 'CAMERA_SIGNAL_SPEED',
-        );
+        const roundedDist = Math.max(50, Math.round(safetyEval.upcomingCamera.distanceM / 50) * 50);
+        const kind =
+          safetyEval.upcomingCamera.item.type === 'CAMERA_SIGNAL_SPEED'
+            ? '신호 및 과속 단속'
+            : '과속 단속';
+        const msg = `약 ${roundedDist}미터 앞 시속 ${safetyEval.upcomingCamera.item.speedLimitKmh}킬로미터 ${kind} 구간입니다.`;
+        const speakNow = safetyQueueRef.current.enqueue(key, msg, 1, now);
+        if (speakNow) speakKo(speakNow);
       }
     } else if (safetyEval.inSchoolZone || (safetyEval.upcomingSchoolZone && safetyEval.upcomingSchoolZone.distanceM <= 260)) {
       const key = `school:${safetyEval.upcomingSchoolZone?.item.id ?? 'zone'}`;
       if (!spokenSafetyRef.current.has(key)) {
         spokenSafetyRef.current.add(key);
-        speakSchoolZoneAlertKo(safetyEval.upcomingSchoolZone?.distanceM);
+        const dist = safetyEval.upcomingSchoolZone?.distanceM;
+        const msg =
+          dist && dist > 60
+            ? `약 ${Math.max(50, Math.round(dist / 50) * 50)}미터 앞 어린이 보호구역입니다. 시속 30킬로미터 이하로 서행하세요.`
+            : '어린이 보호구역입니다. 시속 30킬로미터 이하로 서행하세요.';
+        const speakNow = safetyQueueRef.current.enqueue(key, msg, 2, now);
+        if (speakNow) speakKo(speakNow);
       }
     }
+    const queued = safetyQueueRef.current.flushDue(now);
+    if (queued) speakKo(queued);
   }, [safetyEval, settings.ttsEnabled, settings.soundEffectsEnabled]);
 
   // Native iOS Live Activity lifecycle (no-op on Web PWA & Android)
@@ -1423,7 +1446,9 @@ export function DriveHudScreen({
         {isWeakGpsOnly && (
           <div className="hud-weak-gps-pill" role="status">
             <WifiOff size={12} color="#64748b" />
-            <span>GPS 신호 약함</span>
+            <span>
+              GPS 신호 약함{gpsAccuracyM !== null ? ` · ±${gpsAccuracyM}m` : ''}
+            </span>
           </div>
         )}
 

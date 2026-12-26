@@ -16,6 +16,7 @@ import type {
   TrackerTrigger,
   WaypointInput,
 } from '@navivote/consensus';
+import type { FuelConfig } from '../services/tripCost';
 
 export type ApiMode = 'mock' | 'live';
 export type DriveMode = 'gps' | 'sim';
@@ -61,6 +62,7 @@ export interface AppSettings {
   soundEffectsEnabled: boolean;
   themeMode: ThemeMode;
   apiBaseUrl: string;
+  fuelConfig?: FuelConfig;
 }
 
 export interface ScenarioSummary {
@@ -93,6 +95,7 @@ export interface HealthResponse {
   ok: boolean;
   providers: Record<ProviderId, boolean>;
   poiProviders: { kakao: boolean; tmap: boolean };
+  opinet?: boolean;
   mockAvailable: boolean;
   scenarios: ScenarioSummary[];
   quota?: QuotaSnapshot;
